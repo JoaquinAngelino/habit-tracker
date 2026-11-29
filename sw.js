@@ -32,6 +32,7 @@ const SHELL = [
   "src/storage.js",
   "src/store.js",
   "src/ui.js",
+  "src/version.js",
   "src/viewer.js",
   "fonts/barlow-condensed-latin-600-normal.woff2",
   "fonts/barlow-condensed-latin-700-normal.woff2",

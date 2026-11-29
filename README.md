@@ -134,3 +134,7 @@ No build step.
 npm start   # python3 -m http.server 8765, an origin the worker allows
 npm test    # node --test, on Node 22.13 or newer
 ```
+
+## Versions
+
+The version shows at the bottom of the app. It lives in `package.json` and `src/version.js`, which a test keeps equal; each release raises both, adds its entry to `CHANGELOG.md` and is tagged `vX.Y.Z`.

@@ -3,6 +3,7 @@ import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, en
 import { weekdayPattern, correlations, moodLinks, sharedProgress, tagEffects, tagCounts, records, newRecords, weekSummary, eventsIn } from "./insights.js";
 import { UNITS, AVERAGE_OF, KPIS, GLOBAL_KPIS, LOWER_BETTER, RUN_KPIS, amountTotals, comparesFor, kpiValue, rangeFor, compare, habitFacts, measure, rangesWithData, trendRanges, yearEarlier, habitExtremes, distribution, pastRanges, metricsCsv, dailyScores, monthlyRates, forecast, periodGoal, comparisonRanges, measureDefs, sessionsIn, measureStats, improvement, rateIn } from "./metrics.js";
 import { toIcs } from "./ics.js";
+import { VERSION } from "./version.js";
 import { importFile } from "./importer.js";
 import { drawCard } from "./card.js";
 import { createStore } from "./store.js";
@@ -3323,6 +3324,7 @@ function initInstall() {
   });
 }
 
+$("#appVersion").textContent = `v${VERSION}`;
 $("#language").value = startLanguage(read(local, LANG_KEY));
 tellWorker();
 $("#language").addEventListener("change", (e) => changeLanguage(e.target.value));
