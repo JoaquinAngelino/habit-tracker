@@ -2101,6 +2101,21 @@ async function removeAccount() {
   clearDevice();
 }
 
+// Synced like any edit, so the account and other devices are emptied too; settings and sign-in stay.
+function eraseData() {
+  const before = structuredClone(data());
+  undoable(t("dataErased"), [{ t: "erase" }], () => store.commit({ t: "import", data: before }));
+  paintSettings();
+}
+
+function paintDangerZone(signedIn) {
+  const action = (key, label, confirmLabel, run) =>
+    ui.confirm === key ? confirmButtons(confirmLabel, run, paintSettings) : [textButton(label, () => setConfirm(key, paintSettings), { danger: true })];
+  $("#eraseActions").replaceChildren(...action("erase", t("eraseData"), t("eraseConfirm"), eraseData));
+  $("#deleteAccountBlock").hidden = !signedIn;
+  $("#deleteAccountActions").replaceChildren(...(signedIn ? action("deleteAccount", t("deleteAccount"), t("deleteAccountConfirm"), removeAccount) : []));
+}
+
 function paintSettings() {
   const mode = settings.mode;
   const signedIn = Boolean(secret(SESSION_KEY));
@@ -2117,16 +2132,12 @@ function paintSettings() {
   // An account's data stays on the device after its session ends, so Sign out stays reachable.
   $("#signedIn").hidden = !settings.sub;
   $("#signedInAs").textContent = email ? t(signedIn ? "signedInAs" : "sessionEnded", { email }) : t(signedIn ? "signedInPasskey" : "accountOnDevice");
-  const actions = {
-    signOut: () => confirmButtons(t("signOutDiscard"), signOutAccount, paintSettings),
-    deleteAccount: () => confirmButtons(t("deleteAccountConfirm"), removeAccount, paintSettings),
-  }[ui.confirm];
   $("#accountActions").replaceChildren(
-    ...(actions?.() ?? [
-      el("button", { type: "button", class: "btn", textContent: t("signOut"), onclick: signOutAccount }),
-      signedIn ? textButton(t("deleteAccount"), () => setConfirm("deleteAccount", paintSettings), { small: true }) : null,
-    ]).filter(Boolean),
+    ...(ui.confirm === "signOut"
+      ? confirmButtons(t("signOutDiscard"), signOutAccount, paintSettings)
+      : [el("button", { type: "button", class: "btn", textContent: t("signOut"), onclick: signOutAccount })]),
   );
+  paintDangerZone(signedIn);
   // Google's script loads only once someone looks at the sign-in, not on every visit.
   if (mode === "account" && !signedIn && !$("#settings").hidden) renderGoogleButton();
 }

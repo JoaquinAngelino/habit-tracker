@@ -262,6 +262,7 @@ button.tape:active { transform: scale(0.97); }
 .lane[data-tone="purple"] { --hue: var(--purple); --hue-text: var(--purple-text); }
 .lane[data-tone="yellow"] { --hue: var(--yellow); --hue-text: var(--yellow-text); }
 .lane[data-tone="muted"] { --hue: var(--muted); --hue-text: var(--muted); }
+.lane[data-tone="red"] { --hue: var(--red); --hue-text: var(--red-text); }
 
 .lane {
   padding: var(--space-4) var(--space-4) var(--space-1);

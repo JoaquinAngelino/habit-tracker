@@ -105,6 +105,20 @@
         <button id="installApp" type="button" class="btn" data-i18n="installApp" hidden>Install app</button>
       </div>
     </section>
+
+    <section class="lane" data-tone="red" aria-labelledby="settingsDangerTitle">
+      <div class="lane-head"><h2 id="settingsDangerTitle" class="lane-title" data-i18n="settingsDanger">Danger zone</h2></div>
+      <div class="rows setting-body">
+        <div class="setting">
+          <p class="hint" data-i18n="eraseHint"></p>
+          <div id="eraseActions" class="row"></div>
+        </div>
+        <div id="deleteAccountBlock" class="setting" hidden>
+          <p class="hint" data-i18n="deleteAccountHint"></p>
+          <div id="deleteAccountActions" class="row"></div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

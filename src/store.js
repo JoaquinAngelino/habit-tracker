@@ -294,8 +294,8 @@ export function createStore({ config, onChange, onStatus }) {
   }
 
   function touch(op) {
-    // Breaks and imports can change any habit's stats.
-    if (op.t === "break" || op.t === "delBreak" || op.t === "import") generation++;
+    // Breaks, imports and erasing can change any habit's stats.
+    if (op.t === "break" || op.t === "delBreak" || op.t === "import" || op.t === "erase") generation++;
     const id = op.t === "log" || op.t === "skip" || op.t === "delHabit" ? op.id : op.habit?.id;
     if (id) touched.set(id, (touched.get(id) ?? 0) + 1);
   }

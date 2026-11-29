@@ -498,6 +498,9 @@ export function applyOp(data, op) {
   } else if (op.t === "order") {
     const at = new Map(op.ids.map((id, i) => [id, i]));
     data.habits = data.habits.map((h, i) => [h, at.get(h.id) ?? op.ids.length + i]).sort((a, b) => a[1] - b[1]).map(([h]) => h);
+  } else if (op.t === "erase") {
+    const empty = emptyData();
+    for (const name of IMPORTED) data[name] = empty[name];
   } else if (op.t === "import") {
     const out = addMissing(data, normalize(op.data));
     for (const name of IMPORTED) data[name] = out[name];

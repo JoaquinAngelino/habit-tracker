@@ -116,6 +116,14 @@ test("the share syncs with the data: setting it, clearing it, and keeping the de
   assert.deepEqual(merge(emptyData(), set).share, share);
 });
 
+test("erasing empties every habit, task and day but keeps the share key, and importing the old data undoes it", () => {
+  const before = { ...emptyData(), share: { token: "s" }, habits: [{ id: "h", name: "Read", start: "2026-11-01" }], log: { "2026-11-02": { h: 1 } }, tasks: [{ id: "t", title: "x" }], days: { "2026-11-02": { mood: 3 } } };
+  const erased = replay(before, [{ t: "erase" }]);
+  assert.equal(hasData(erased), false);
+  assert.deepEqual(erased.share, { token: "s" });
+  assert.deepEqual(replay(erased, [{ t: "import", data: before }]), before);
+});
+
 test("importing an older backup changes nothing the data already holds", () => {
   const backup = dataWith([daily, { ...daily, id: "old", name: "Deleted since" }], { "2026-11-20": { h: 5 } });
   backup.tasks.push({ id: "t", title: "Pay rent", done: "" });
