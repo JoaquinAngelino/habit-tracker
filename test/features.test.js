@@ -320,7 +320,9 @@ test("a share shows streaks and recent days, and nothing of notes, amounts or ta
   const data = dataWith([daily, pages], { "2026-11-23": { h: 1, p: 12 }, [TODAY]: { h: 1 } });
   data.notes[TODAY] = { h: "private" };
   data.tasks.push({ id: "t", title: "private task", done: "" });
-  const shared = sharedProgress(data, [daily], TODAY, "Ana", () => 0.5);
+  const months = (hs) => ({ months: [{ month: "2026-11", rate: 0.5 }], now: 0.5, before: hs.length / 4 });
+  const shared = sharedProgress(data, [daily], TODAY, "Ana", () => 0.5, months);
+  assert.deepEqual([shared.v, shared.overall.before, shared.habits[0].months.now], [2, 0.25, 0.5]);
   assert.deepEqual([shared.name, shared.habits.map((h) => [h.name, h.avoid, h.streak.current, h.rate, h.cells.length])], ["Ana", [["Read", false, 2, 0.5, SHARED_WEEKS * 7]]]);
   assert.deepEqual(shared.habits[0].cells.slice(-7), [4, 4, null, null, null, null, null]);
   assert.equal(JSON.stringify(shared).includes("private"), false);

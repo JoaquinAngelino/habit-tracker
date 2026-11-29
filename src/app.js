@@ -1,7 +1,7 @@
-import { $, el, icon, iconButton, mark, lane, toast, heatmap as heatmapGrid, heatmapLegend, lineChart, columnChart } from "./ui.js";
-import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, hasPastRules, rulesSince, isDatedGoal } from "./lib.js";
-import { weekdayPattern, correlations, moodLinks, sharedProgress } from "./insights.js";
-import { UNITS, AVERAGE_OF, KPIS, GLOBAL_KPIS, LOWER_BETTER, RUN_KPIS, amountTotals, comparesFor, kpiValue, rangeFor, compare, habitFacts, measure, rangesWithData, trendRanges, yearEarlier, habitExtremes, distribution, pastRanges, metricsCsv } from "./metrics.js";
+import { $, el, icon, iconButton, mark, signedMark, lane, toast, heatmap as heatmapGrid, heatmapLegend, lineChart, columnChart } from "./ui.js";
+import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget } from "./lib.js";
+import { weekdayPattern, correlations, moodLinks, sharedProgress, tagEffects, tagCounts, records, newRecords, weekSummary, eventsIn } from "./insights.js";
+import { UNITS, AVERAGE_OF, KPIS, GLOBAL_KPIS, LOWER_BETTER, RUN_KPIS, amountTotals, comparesFor, kpiValue, rangeFor, compare, habitFacts, measure, rangesWithData, trendRanges, yearEarlier, habitExtremes, distribution, pastRanges, metricsCsv, dailyScores, monthlyRates, forecast, periodGoal, comparisonRanges, measureDefs, sessionsIn, measureStats, improvement, rateIn } from "./metrics.js";
 import { toIcs } from "./ics.js";
 import { importFile } from "./importer.js";
 import { drawCard } from "./card.js";
@@ -20,6 +20,12 @@ const SECRET_KEYS = [PASS_KEY, SESSION_KEY, EMAIL_KEY];
 const MODES = ["account", "none"];
 const VIEWS = ["today", "tasks", "progress", "habits", "settings"];
 const TIMER_KEY = "ht.timer";
+const PROGRESS_TAB_KEY = "ht.progressTab";
+const SUMMARY_KEY = "ht.summarySeen";
+const PROGRESS_TABS = ["overview", "byHabit", "performance", "journal"];
+const CHART_TONES = ["green", "blue", "purple", "yellow", "red"];
+const JOURNAL_PAGE = 30;
+const QUICK_MINUTES = [15, 30, 45, 60];
 const DEFAULT_TARGET = { check: 1, weekly: 3, monthly: 8, amount: 1, timer: 20, avoid: 1 };
 const HEATMAP_WEEKS = 53;
 const CARD_WEEKS = 26;
@@ -28,7 +34,7 @@ const TEMPLATES = [
   { key: "water", type: "amount", target: 8, unit: "glasses" },
   { key: "read", type: "amount", target: 20, unit: "pages" },
   { key: "walk", type: "amount", target: 8000, unit: "steps" },
-  { key: "exercise", type: "weekly", target: 3 },
+  { key: "exercise", type: "weekly", target: 3, track: "time" },
   { key: "meditate", type: "timer", target: 10 },
   { key: "journal", type: "check" },
   { key: "sleep", type: "check" },
@@ -48,6 +54,12 @@ const ui = {
   openHabit: null,
   // Per habit, history shown or hidden by hand; otherwise it depends on how many habits there are.
   statsOpen: {},
+  // Records already toasted this session, so redoing a log does not repeat one.
+  announced: new Set(),
+  // The measure each habit's performance chart shows, by habit id.
+  perfMeasure: {},
+  // The session being edited on Today: { id, date, index }.
+  sessionEdit: null,
   // Habit or task just checked off, so only its tape plays the check-off.
   popped: null,
   shown: null,
@@ -55,6 +67,14 @@ const ui = {
   // A rule change waiting for its scope, and the scope picked per habit today.
   rulePrompt: null,
   rulesPicked: {},
+  progressTab: PROGRESS_TABS.includes(read(local, PROGRESS_TAB_KEY)) ? read(local, PROGRESS_TAB_KEY) : "overview",
+  // Habits drawn on the shared chart; null picks the first few.
+  chartHabits: null,
+  journal: { tag: "", q: "", shown: JOURNAL_PAGE },
+  // The name being typed for a new tag on Today, or null.
+  tagDraft: null,
+  // The day whose mood and energy are open again after both were answered.
+  checkInEdit: null,
   timer: loadTimer(),
   accountNote: "",
   recovering: false,
@@ -142,7 +162,9 @@ const num = (n) => formatter(Intl.NumberFormat, { maximumFractionDigits: 1 }).fo
 const percent = (r) => (r == null ? "–" : formatter(Intl.NumberFormat, { style: "percent" }).format(r));
 const units = (count, unit) => t(unit, { count });
 const habitName = (habit) => habit.name.trim() || t("untitled");
-const unitOf = (habit) => (habit.type === "timer" ? t("minutes") : (habit.unit ?? "").trim());
+const unitOf = (habit) => (habit.type === "timer" || (isTracked(habit) && habit.track === "time") ? t("minutes") : (habit.unit ?? "").trim());
+const tagsOf = () => data().tags ?? [];
+const tagName = (tag) => tag.name.trim() || t("untitledTag");
 const groupOf = (habit) => (habit.group ?? "").trim();
 // 2024 began on a Monday.
 const weekdayName = (i, weekday) => formatter(Intl.DateTimeFormat, { weekday }).format(new Date(2024, 0, 1 + i));
@@ -221,7 +243,63 @@ function setLog(habit, date, value) {
   const v = value > 0 ? value : 0;
   const rule = habitAt(habit, date);
   if (rule.type !== "avoid" && isDone(rule, v) && !isDone(rule, entry(data(), habit.id, date))) ui.popped = habit.id;
-  store.commit({ t: "log", date, id: habit.id, v });
+  const commit = () => store.commit({ t: "log", date, id: habit.id, v });
+  if (v > entry(data(), habit.id, date)) toastRecord(commitWithRecords([habit], date, commit));
+  else commit();
+}
+
+const toastRecord = (text) => text && toast(text);
+const recordsOf = (habit, week) => remember(habit, `records:${week}`, () => records(data(), habit, today(), week));
+
+// Commits `change` and gives the first record it set among `list`, if any. Each is given once a session, so
+// taking a log back and redoing it stays quiet.
+function commitWithRecords(list, date, change) {
+  const week = weekStart(date);
+  const before = list.map((habit) => recordsOf(habit, week));
+  change();
+  for (const [i, habit] of list.entries()) {
+    const found = newRecords(before[i], recordsOf(habit, week)).find((x) => !ui.announced.has(`${habit.id}:${x.kind}:${x.id ?? ""}:${x.value}`));
+    if (!found) continue;
+    ui.announced.add(`${habit.id}:${found.kind}:${found.id ?? ""}:${found.value}`);
+    return recordText(habit, habitAt(habit, date), found);
+  }
+  return null;
+}
+
+function recordText(habit, rule, found) {
+  const def = measureDefs(habit).find((x) => x.id === found.id);
+  const args = { name: habitName(habit), measure: def ? measureLabel(habit, def).name : "", units: units(found.value, found.unit ?? "day"), value: num(found.value) };
+  if (found.kind === "measure") args.value = measureText(habit, def, found.value);
+  else if (found.kind === "session" || (found.kind === "week" && (isAmount(rule) || isTracked(rule)))) args.value = amountText(rule, found.value);
+  return t(`record_${found.kind}`, args);
+}
+
+// The log keeps how many times the day counts, for older versions; times one of them added by hand stay.
+function setSessions(habit, date, list, { restoring = false } = {}) {
+  const rule = habitAt(habit, date);
+  const count = countSessions(rule, list.map(sessionValue)) + handAdded(data(), habit.id, date);
+  if (count > timesOn(data(), rule, date)) ui.popped = habit.id;
+  const commit = () => commitAll([{ t: "session", date, id: habit.id, v: list.length ? list : 0 }, { t: "log", date, id: habit.id, v: count }]);
+  if (!restoring && list.length >= rawSessions(habit, date).length) toastRecord(commitWithRecords([habit], date, commit));
+  else commit();
+}
+
+const rawSessions = (habit, date) => data().sessions?.[date]?.[habit.id] ?? [];
+// A session with nothing but its main amount stays a plain number.
+const sessionOf = (amount, m = {}) => (Object.keys(m).length ? { v: amount, m } : amount);
+
+function addSession(habit, date, amount, m) {
+  setSessions(habit, date, [...rawSessions(habit, date), sessionOf(amount, m)]);
+}
+
+function removeSession(habit, date, index) {
+  const before = rawSessions(habit, date);
+  const restore = () => {
+    const now = rawSessions(habit, date);
+    setSessions(habit, date, [...now.slice(0, index), before[index], ...now.slice(index)], { restoring: true });
+  };
+  toast(t("sessionRemoved"), { action: t("undo"), onAction: restore });
+  setSessions(habit, date, before.filter((_, i) => i !== index));
 }
 
 function setSkip(habit, date, skipped) {
@@ -470,7 +548,12 @@ function stopTimer() {
   saveTimer(null);
   const habit = timer && habits().find((h) => h.id === timer.id);
   if (!habit) return render();
-  setLog(habit, timer.day, entry(data(), habit.id, timer.day) + timerMinutes(timer.at, Date.now()));
+  const minutes = timerMinutes(timer.at, Date.now());
+  const rule = habitAt(habit, timer.day);
+  if (isTracked(rule)) return addSession(habit, timer.day, minutes);
+  // Tracking was turned off while it ran: it was one session.
+  const step = rule.type === "weekly" || rule.type === "monthly" ? 1 : minutes;
+  setLog(habit, timer.day, entry(data(), habit.id, timer.day) + step);
 }
 
 function timerButton(habit) {
@@ -534,8 +617,9 @@ function todayRow(habit, day) {
   const marks = [habit.time ? mark(habit.time) : null, mark(habitStreakText(habit, s), s.current ? "green" : null)];
   if (s.best > s.current) marks.push(mark(t("best", { units: units(s.best, s.unit) })));
   if (rule.type === "weekly" || rule.type === "monthly") {
-    marks.push(mark(t(rule.type === "weekly" ? "thisWeek" : "thisMonth", { count: periodCount(d, rule, day), target: rule.target })));
+    marks.push(mark(t(rule.type === "weekly" ? "thisWeek" : "thisMonth", { count: periodCount(d, habit, day), target: periodTarget(d, habit, day) })));
   }
+  if (isTracked(rule)) marks.push(...sessionMarks(habit, rule, day));
   if (isAmount(rule) && unitOf(rule)) marks.push(mark(unitOf(rule)));
   const dayOff = isOff(d, habit, day);
   if (!value && dayOff) marks.push(mark(offMark(d, habit, day)));
@@ -546,9 +630,13 @@ function todayRow(habit, day) {
   if (!noteInput) marks.push(textButton(t("addNote"), () => openNote(habit, day), { small: true }));
 
   const actions = [];
+  // Times logged without amounts, by an older version or before tracking began, stay countable by hand.
+  const countedByHand = isTracked(rule) && value > 0 && !sessionsOn(d, habit.id, day).length;
+  const withSessions = isTracked(rule) && !countedByHand;
+  if (countedByHand) marks.push(mark(t("loggedUntimed")));
   if (rule.type === "timer") {
     if (day === today()) actions.push(timerButton(habit));
-  } else if (rule.type === "amount" || rule.type === "weekly" || rule.type === "monthly") {
+  } else if (!withSessions && (rule.type === "amount" || rule.type === "weekly" || rule.type === "monthly")) {
     actions.push(
       iconButton("minus", t("oneLess"), () => setLog(habit, day, Math.max(0, value - 1)), { disabled: !value }),
       iconButton("plus", t("oneMore"), () => setLog(habit, day, value + 1)),
@@ -556,18 +644,146 @@ function todayRow(habit, day) {
   }
   return itemRow({
     id: habit.id,
-    tape: todayTape(rule, day, value),
-    body: [el("p", { class: "item-title", textContent: habitName(habit) }), el("p", { class: "item-marks" }, marks), noteInput],
+    tape: withSessions ? sessionTape(habit, rule, day) : todayTape(rule, day, value),
+    body: [
+      el("p", { class: "item-title", textContent: habitName(habit) }),
+      el("p", { class: "item-marks" }, marks),
+      withSessions ? el("div", { class: "row session-row" }, sessionInput(habit, rule, day)) : null,
+      noteInput,
+    ],
     side: actions.length ? el("div", { class: "item-actions" }, actions) : null,
   });
 }
 
+const amountText = (rule, v) => `${num(v)} ${unitOf(rule)}`.trim();
+
+// A measure's name and unit; the main one is the session's time or amount, a ratio is one measure per another.
+function measureLabel(habit, def) {
+  if (def.id === "main") return { name: t(habit.track === "time" ? "measureTime" : "measureAmount"), unit: unitOf(habit) };
+  if (def.id === "ratio") {
+    const [a, b] = [def.of, def.per].map((id) => measureLabel(habit, measureDefs(habit).find((x) => x.id === id) ?? { id: "main" }));
+    return { name: t("ratioName", { of: a.name, per: b.name }), unit: a.unit && b.unit ? `${a.unit}/${b.unit}` : "" };
+  }
+  return { name: def.name?.trim() || t("untitledMeasure"), unit: def.unit?.trim() ?? "" };
+}
+
+// Small ratios such as 0.15 km a minute need two decimals to show any change.
+const measureNum = (v) => formatter(Intl.NumberFormat, { maximumFractionDigits: Math.abs(v) < 10 ? 2 : 1 }).format(v);
+const measureText = (habit, def, v) => (v == null ? "–" : `${measureNum(v)} ${measureLabel(habit, def).unit}`.trim());
+
+function sessionText(habit, rule, item) {
+  const extra = (habit.measures ?? []).filter((m) => measureOf(item, m.id) != null).map((m) => measureText(habit, m, measureOf(item, m.id)));
+  return [amountText(rule, item.v), ...extra].join(" · ");
+}
+
+// Each session logged that day; a short one shows it did not reach the minimum. With other measures a session
+// opens to be edited, else it is removed.
+function sessionMarks(habit, rule, day) {
+  const editable = Boolean(habit.measures?.length);
+  return sessionItems(data(), habit.id, day).map((item, i) => {
+    const text = sessionText(habit, rule, item);
+    const short = rule.combine === "separate" && item.v < (rule.minimum || 0);
+    const editing = ui.sessionEdit?.id === habit.id && ui.sessionEdit.date === day && ui.sessionEdit.index === i;
+    const label = t(editable ? "editSession" : "removeSession", { amount: text });
+    return el("button", {
+      type: "button",
+      class: `chip chip-small${short ? " is-short" : ""}`,
+      "aria-label": label,
+      "aria-pressed": editable ? String(editing) : null,
+      title: short ? t("belowMinimum") : label,
+      "data-focus-key": `${habit.id}:session${i}`,
+      onclick: () => {
+        if (!editable) return removeSession(habit, day, i);
+        ui.sessionEdit = editing ? null : { id: habit.id, date: day, index: i };
+        ui.focus = `${habit.id}:session`;
+        render();
+      },
+    }, [el("span", { textContent: text }), editable ? null : icon("x")]);
+  });
+}
+
+function sessionTape(habit, rule, day) {
+  const count = timesOn(data(), rule, day);
+  const state = count ? "done" : "todo";
+  const tone = TAPE_TONES[state] + (state === "done" && ui.popped === habit.id ? " is-popping" : "");
+  return el("span", { class: `tape item-tape${tone}`, textContent: t(`tape_${state}`) + (count > 1 ? ` ×${count}` : "") });
+}
+
+function sessionInput(habit, rule, day) {
+  const edit = ui.sessionEdit?.id === habit.id && ui.sessionEdit.date === day ? ui.sessionEdit : null;
+  const item = edit ? sessionItems(data(), habit.id, day)[edit.index] : null;
+  if (edit && !item) ui.sessionEdit = null;
+  const measures = habit.measures ?? [];
+  const field = (key, value, label, placeholder) => el("input", {
+    type: "number",
+    class: "num-input",
+    min: 0,
+    step: "any",
+    inputMode: "decimal",
+    value: value ?? "",
+    placeholder,
+    "aria-label": label,
+    "data-focus-key": key,
+    onkeydown: (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      save();
+    },
+  });
+  const main = field(`${habit.id}:session`, item?.v, t("sessionAmountFor", { name: habitName(habit) }), unitOf(rule) || "0");
+  // `list` is read-only as a property.
+  if (rule.track === "time") main.setAttribute("list", "quickMinutes");
+  const extras = measures.map((m) => {
+    const { name, unit } = measureLabel(habit, m);
+    return [m, field(`${habit.id}:m:${m.id}`, item && measureOf(item, m.id), t("measureFor", { measure: name, name: habitName(habit) }), unit || name)];
+  });
+  const values = () => Object.fromEntries(extras.filter(([, input]) => input.value !== "" && Number(input.value) >= 0).map(([m, input]) => [m.id, Number(input.value)]));
+  const save = () => {
+    const amount = Number(main.value);
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    ui.focus = `${habit.id}:session`;
+    if (!item) return addSession(habit, day, amount, values());
+    const list = [...rawSessions(habit, day)];
+    const old = list[edit.index];
+    // Fields and measures this version does not show stay as they were.
+    list[edit.index] = typeof old === "object" ? { ...old, v: amount, m: { ...Object.fromEntries(Object.entries(old.m).filter(([id]) => !measures.some((m) => m.id === id))), ...values() } } : sessionOf(amount, values());
+    ui.sessionEdit = null;
+    setSessions(habit, day, list);
+  };
+  const close = () => {
+    ui.sessionEdit = null;
+    render();
+  };
+  const labelledField = (name, input) => (measures.length ? labelled(name, input, "", "session-field") : input);
+  const inputs = [labelledField(measureLabel(habit, { id: "main" }).name, main), ...extras.map(([m, input]) => labelledField(measureLabel(habit, m).name, input))];
+  if (item) {
+    return [
+      ...inputs,
+      el("button", { type: "button", class: "btn", textContent: t("save"), onclick: save }),
+      textButton(t("removeOne"), () => {
+        ui.sessionEdit = null;
+        removeSession(habit, day, edit.index);
+      }, { small: true, danger: true }),
+      textButton(t("cancel"), close, { small: true }),
+    ];
+  }
+  return [
+    ...inputs,
+    iconButton("plus", t("addSession"), save, { "data-focus-key": `${habit.id}:addSession` }),
+    rule.track === "time" && day === today() ? timerButton(habit) : null,
+  ];
+}
+
 function groupLane(name, list, day) {
   const d = data();
-  const done = list.filter((h) => isDone(habitAt(h, day), entry(d, h.id, day))).length;
-  const todo = list.filter((h) => habitAt(h, day).type === "check" && !entry(d, h.id, day));
+  const done = list.filter((h) => doneOn(d, habitAt(h, day), day)).length;
+  // A tracked habit is done by a session long enough, which marking it can't give.
+  const todo = list.filter((h) => habitAt(h, day).type === "check" && !isTracked(habitAt(h, day)) && !entry(d, h.id, day));
   const log = (v) => todo.map((h) => ({ t: "log", date: day, id: h.id, v }));
-  const doAll = () => undoable(t("markedDone", { count: todo.length }), log(1), () => commitAll(log(0)));
+  const doAll = () => {
+    const record = commitWithRecords(todo, day, () => commitAll(log(1)));
+    toast([t("markedDone", { count: todo.length }), record].filter(Boolean).join(" · "), { action: t("undo"), onAction: () => commitAll(log(0)) });
+  };
   return completed(lane("green", name, {
     count: t("doneCount", { done, total: list.length }),
     tools: todo.length > 1 ? [textButton(t("doAll"), doAll, { small: true })] : [],
@@ -603,16 +819,64 @@ function toggleRow(label, items) {
     })));
 }
 
-function dayLane(day) {
+const moodText = (m) => t(`mood_${m}`);
+const energyText = (m) => t("energyLevel", { level: m });
+
+// Mood and energy, asked first; once both are answered they fold into one line until edited.
+function checkInRow(day) {
   const current = data().days?.[day] ?? {};
-  const set = (patch, opts) => store.commit({ t: "day", date: day, patch }, opts);
+  const editing = ui.checkInEdit === day;
+  const answered = Boolean(current.mood && current.energy);
+  const edit = () => {
+    ui.checkInEdit = day;
+    ui.focus = `day:mood${current.mood}`;
+    render();
+  };
+  if (answered && !editing) {
+    return el("article", { class: "item check-in is-folded" }, [
+      el("div", { class: "item-meta" }, [
+        el("span", { class: "meta-label", textContent: t("checkIn") }),
+        mark(moodText(current.mood)),
+        mark(energyText(current.energy)),
+        el("button", { type: "button", class: "btn-text btn-small", "data-focus-key": "day:checkInEdit", onclick: edit }, [el("span", { textContent: t("edit") })]),
+      ]),
+    ]);
+  }
+  const pick = (field, m) => {
+    const next = { ...current, [field]: current[field] === m ? 0 : m };
+    if (!editing && next.mood && next.energy) ui.focus = "day:checkInEdit";
+    store.commit({ t: "day", date: day, patch: { [field]: next[field] } });
+  };
   const scale = (field, label) => toggleRow(t(field), MOODS.map((m) => ({
     on: current[field] === m,
     label: label(m),
     key: `day:${field}${m}`,
     text: String(m),
-    pick: () => set({ [field]: current[field] === m ? 0 : m }),
+    pick: () => pick(field, m),
   })));
+  const done = () => {
+    ui.checkInEdit = null;
+    ui.focus = "day:checkInEdit";
+    render();
+  };
+  return el("article", { class: "item check-in" }, [
+    el("p", { class: "item-title", textContent: t(day === today() ? "checkInToday" : "checkInDay") }),
+    el("div", { class: "item-meta" }, [
+      el("span", { class: "meta-label", textContent: t("mood") }),
+      scale("mood", moodText),
+      current.mood ? mark(moodText(current.mood)) : null,
+    ]),
+    el("div", { class: "item-meta" }, [
+      el("span", { class: "meta-label", textContent: t("energy") }),
+      scale("energy", energyText),
+    ]),
+    editing && answered ? el("div", { class: "row" }, [textButton(t("done"), done, { small: true })]) : null,
+  ]);
+}
+
+function dayLane(day) {
+  const current = data().days?.[day] ?? {};
+  const set = (patch, opts) => store.commit({ t: "day", date: day, patch }, opts);
   const text = el("input", {
     class: "title-input note-input",
     value: current.note ?? "",
@@ -623,20 +887,95 @@ function dayLane(day) {
     oninput: () => set({ note: text.value }, { quiet: true }),
     onkeydown: (e) => e.key === "Enter" && text.blur(),
   });
+  const event = el("input", {
+    class: "title-input note-input",
+    value: current.event ?? "",
+    maxLength: 60,
+    placeholder: t("eventPlaceholder"),
+    "aria-label": t("dayEvent"),
+    "data-focus-key": "day:event",
+    oninput: () => set({ event: event.value }, { quiet: true }),
+    onchange: () => render(),
+    onkeydown: (e) => e.key === "Enter" && event.blur(),
+  });
   return lane("purple", t("dayLog"), {
     rows: [
       el("article", { class: "item" }, [
-        el("div", { class: "item-meta" }, [
-          el("span", { class: "meta-label", textContent: t("mood") }),
-          scale("mood", (m) => t(`mood_${m}`)),
-          current.mood ? mark(t(`mood_${current.mood}`)) : null,
-          el("span", { class: "meta-label", textContent: t("energy") }),
-          scale("energy", (m) => t("energyLevel", { level: m })),
-        ]),
+        dayTags(day, current, set),
         text,
+        labelled(t("dayEvent"), event),
       ]),
     ],
   });
+}
+
+function newTag(name) {
+  const tag = { id: uid(), name: name.trim() };
+  store.commit({ t: "tag", tag }, { quiet: true });
+  return tag;
+}
+
+// Tags picked for the day, and a field to make a new one that the day then carries.
+function dayTags(day, current, set) {
+  const on = current.tags ?? [];
+  const toggle = (id) => set({ tags: on.includes(id) ? on.filter((x) => x !== id) : [...on, id] });
+  const chips = tagsOf().map((tag) => el("button", {
+    type: "button",
+    class: "chip",
+    "aria-pressed": String(on.includes(tag.id)),
+    "data-focus-key": `day:tag:${tag.id}`,
+    textContent: tagName(tag),
+    onclick: () => toggle(tag.id),
+  }));
+  const close = () => {
+    ui.tagDraft = null;
+    render();
+  };
+  const save = () => {
+    const name = ui.tagDraft.trim();
+    if (!name) return close();
+    ui.tagDraft = null;
+    const tag = tagsOf().find((x) => x.name.trim().toLowerCase() === name.toLowerCase()) ?? newTag(name);
+    ui.focus = `day:tag:${tag.id}`;
+    if (on.includes(tag.id)) render();
+    else set({ tags: [...on, tag.id] });
+  };
+  let extra;
+  if (ui.tagDraft != null) {
+    const input = el("input", {
+      class: "unit-input",
+      value: ui.tagDraft,
+      maxLength: 40,
+      placeholder: t("tagPlaceholder"),
+      "aria-label": t("tagName"),
+      "data-focus-key": "day:newTag",
+      oninput: () => {
+        ui.tagDraft = input.value;
+      },
+      onkeydown: (e) => {
+        if (e.key === "Escape") close();
+        if (e.key !== "Enter") return;
+        // Focus moves to the new tag, which the same Enter would otherwise press.
+        e.preventDefault();
+        save();
+      },
+    });
+    extra = el("span", { class: "meta-group" }, [
+      input,
+      el("button", { type: "button", class: "btn", textContent: t("addTag"), onclick: save }),
+      textButton(t("cancel"), close, { small: true }),
+    ]);
+  } else {
+    extra = textButton(t("newTag"), () => {
+      ui.tagDraft = "";
+      ui.focus = "day:newTag";
+      render();
+    }, { small: true, plus: true });
+  }
+  return el("div", { class: "item-meta" }, [
+    el("span", { class: "meta-label", textContent: t("tags") }),
+    el("div", { class: "chips", role: "group", "aria-label": t("tags") }, [...chips, extra]),
+  ]);
 }
 
 // Tasks due by today, kept for the rest of the day once checked off.
@@ -682,14 +1021,53 @@ function dayHeading(day, go) {
   ]);
 }
 
+// Last week at a glance, on Today until dismissed or the week after starts.
+function weeklySummary() {
+  if (ui.day !== today()) return null;
+  const week = weekStart(today());
+  if (read(local, SUMMARY_KEY) === week) return null;
+  const s = rememberAll("summary", week, () => weekSummary(data(), factsOf(), today()));
+  if (!s) return null;
+  const last = s.range;
+  const close = () => {
+    write(local, SUMMARY_KEY, week);
+    render();
+  };
+  const open = () => {
+    Object.assign(ui.period, { unit: "week", back: 1, compare: "previous", group: "", details: null });
+    ui.progressTab = "overview";
+    write(local, PROGRESS_TAB_KEY, "overview");
+    write(local, SUMMARY_KEY, week);
+    location.hash = "#progress";
+  };
+  const topTag = s.topTag && tagsOf().find((x) => x.id === s.topTag.id);
+  return lane("blue", t("weekSummary"), {
+    count: spanText(last.from, last.to),
+    rows: [el("article", { class: "item" }, [
+      el("p", { class: "item-title", textContent: t("weekSummaryRate", { rate: percent(s.now.rate) }) }),
+      el("p", { class: "item-marks" }, [
+        deltaMark("rate", s.now.rate, s.before.rate),
+        s.before.rate != null ? mark(t("vsValue", { value: percent(s.before.rate) })) : null,
+        mark(`${t("kpi_perfectDays")}: ${num(s.now.perfectDays)}`),
+        s.best ? mark(t("weekBest", { habit: habitName(s.best.habit), rate: percent(s.best.rate) }), "green") : null,
+        s.worst ? mark(t("weekWorst", { habit: habitName(s.worst.habit), rate: percent(s.worst.rate) }), "red") : null,
+        s.now.mood != null ? mark(`${t("mood")}: ${num(tenth(s.now.mood))}`) : null,
+        topTag ? mark(`${tagName(topTag)} · ${t("taggedDays", { count: s.topTag.count })}`, "yellow") : null,
+        ...s.events.map((e) => mark(e, "blue")),
+      ]),
+      el("div", { class: "row" }, [textButton(t("weekSummaryOpen"), open, { small: true }), textButton(t("dismiss"), close, { small: true })]),
+    ])],
+  });
+}
+
 function todayView() {
   const day = ui.day;
   const now = today();
   const started = byTime(activeHabits().filter((h) => h.start <= day));
   // A day off still lists the habit, apart, so it can be logged anyway; logging moves it back.
-  const offHabits = started.filter((h) => !entry(data(), h.id, day) && isOff(data(), h, day));
+  const offHabits = started.filter((h) => !entry(data(), h.id, day) && !sessionsOn(data(), h.id, day).length && isOff(data(), h, day));
   const due = started.filter((h) => !offHabits.includes(h));
-  const done = due.filter((h) => isDone(habitAt(h, day), entry(data(), h.id, day))).length;
+  const done = due.filter((h) => doneOn(data(), habitAt(h, day), day)).length;
   const groups = [...new Set(due.map(groupOf).filter(Boolean))];
   const go = (to) => {
     ui.day = to;
@@ -699,6 +1077,8 @@ function todayView() {
     location.hash = "#habits";
     addHabit();
   };
+  const rows = due.filter((h) => !groupOf(h)).map((h) => todayRow(h, day));
+  const empty = rows.length ? null : emptyToday(groups, started);
   return [
     completed(lane("green", dayHeading(day, go), {
       count: due.length ? t("doneCount", { done, total: due.length }) : "",
@@ -707,11 +1087,12 @@ function todayView() {
         iconButton("left", t("prevDay"), () => go(addDays(day, -1))),
         iconButton("right", t("nextDay"), () => go(addDays(day, 1)), { disabled: day >= now }),
       ],
-      rows: activeHabits().length ? due.filter((h) => !groupOf(h)).map((h) => todayRow(h, day)) : [startRow(own)],
-      empty: emptyToday(groups, started),
+      rows: activeHabits().length ? [checkInRow(day), ...rows, empty ? el("p", { class: "lane-empty", textContent: empty }) : null].filter(Boolean) : [startRow(own)],
     }), due, done),
+    activeHabits().length ? weeklySummary() : null,
     ...groups.map((name) => groupLane(name, due.filter((h) => groupOf(h) === name), day)),
     offHabits.length ? lane("muted", t("dayOff"), { count: t("habits", { count: offHabits.length }), rows: offHabits.map((h) => todayRow(h, day)) }) : null,
+    el("datalist", { id: "quickMinutes" }, QUICK_MINUTES.map((m) => el("option", { value: m }))),
     dueLane(day),
     activeHabits().length ? dayLane(day) : null,
   ];
@@ -748,43 +1129,44 @@ function goalRow(goal, habit) {
         mark(t("ofTarget", { done: num(p.done), target: num(goal.target) })),
         open ? mark(t("daysLeft", { count: p.daysLeft })) : null,
         status,
+        open ? mark(p.eta ? t("etaOn", { date: fmtDay(p.eta, longDay) }) : t("etaNone"), p.eta && p.eta <= goal.deadline ? null : "red") : null,
       ]),
     ],
     side: el("div", { class: "item-x" }, [iconButton("x", t("removeGoal"), () => undoable(t("goalRemoved"), [{ t: "delGoal", id: goal.id }], () => store.commit({ t: "goal", goal })))]),
   });
 }
 
+const GOAL_KINDS = ["total", "rate", "beat"];
+
 function goalForm(choices) {
   const draft = ui.goalDraft;
-  if (!choices.some((h) => h.id === draft.habitId)) draft.habitId = choices[0].id;
+  const total = draft.kind === "total";
+  const known = choices.some((h) => h.id === draft.habitId) || (!total && draft.habitId === ALL_HABITS);
+  if (!known) draft.habitId = choices[0].id;
   const habit = choices.find((h) => h.id === draft.habitId);
-  const habitSelect = el(
-    "select",
-    {
-      class: "pill-select",
-      "aria-label": t("habit"),
-      "data-focus-key": "goal:habit",
-      onchange: () => {
-        draft.habitId = habitSelect.value;
-        render();
+  const rerender = (patch) => {
+    Object.assign(draft, patch);
+    render();
+  };
+  const kind = pillSelect(t("goalKind"), "goal:kind", draft.kind, GOAL_KINDS.map((k) => [k, t(`goalKind_${k}`)]), (v) => rerender({ kind: v }));
+  const habitSelect = pillSelect(t("habit"), "goal:habit", draft.habitId, [...(total ? [] : [[ALL_HABITS, t("allHabits")]]), ...choices.map((h) => [h.id, habitName(h)])], (v) => rerender({ habitId: v }));
+  const unit = pillSelect(t("goalEvery"), "goal:unit", draft.unit, GOAL_UNITS.map((u) => [u, t(`goalUnit_${u}`)]), (v) => rerender({ unit: v }));
+  const number = (field, label, attrs) => {
+    const input = el("input", {
+      type: "number",
+      class: "num-input",
+      step: "any",
+      inputMode: "decimal",
+      value: draft[field],
+      "aria-label": label,
+      "data-focus-key": `goal:${field}`,
+      ...attrs,
+      oninput: () => {
+        draft[field] = input.value;
       },
-    },
-    choices.map((h) => el("option", { value: h.id, textContent: habitName(h) })),
-  );
-  habitSelect.value = draft.habitId;
-  const target = el("input", {
-    type: "number",
-    class: "num-input",
-    min: 1,
-    step: "any",
-    inputMode: "decimal",
-    value: draft.target,
-    "aria-label": t("target"),
-    "data-focus-key": "goal:target",
-    oninput: () => {
-      draft.target = target.value;
-    },
-  });
+    });
+    return input;
+  };
   const deadline = el("input", {
     type: "date",
     value: draft.deadline,
@@ -796,20 +1178,37 @@ function goalForm(choices) {
     },
   });
   const add = () => {
-    const value = Number(draft.target);
-    if (!(value > 0) || !draft.deadline || draft.deadline < today()) return;
+    let goal;
+    if (total) {
+      const value = Number(draft.target);
+      if (!(value > 0) || !draft.deadline || draft.deadline < today()) return;
+      goal = { id: uid(), habitId: draft.habitId, target: value, start: today(), deadline: draft.deadline };
+    } else {
+      const pct = Number(draft.pct);
+      if (draft.kind === "rate" && !(pct > 0 && pct <= 100)) return;
+      goal = { id: uid(), kind: draft.kind, habitId: draft.habitId, unit: draft.unit, ...(draft.kind === "rate" ? { target: pct / 100 } : {}) };
+    }
     ui.goalDraft = null;
-    store.commit({ t: "goal", goal: { id: uid(), habitId: draft.habitId, target: value, start: today(), deadline: draft.deadline } });
+    store.commit({ t: "goal", goal });
   };
   const cancel = () => {
     ui.goalDraft = null;
     render();
   };
+  const fields = total
+    ? [
+      el("span", { class: "meta-group" }, [number("target", t("target"), { min: 1 }), el("span", { class: "meta-label", textContent: goalUnit(habit) })]),
+      el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("by") }), deadline]),
+    ]
+    : [
+      draft.kind === "rate" ? el("span", { class: "meta-group" }, [number("pct", t("targetRate"), { min: 1, max: 100 }), el("span", { class: "meta-label", textContent: "%" })]) : null,
+      unit,
+    ];
   return el("div", { class: "item" }, [
     el("div", { class: "item-meta" }, [
+      kind,
       habitSelect,
-      el("span", { class: "meta-group" }, [target, el("span", { class: "meta-label", textContent: goalUnit(habit) })]),
-      el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("by") }), deadline]),
+      ...fields,
       el("span", { class: "meta-group" }, [
         el("button", { type: "button", class: "btn", textContent: t("addGoal"), onclick: add }),
         textButton(t("cancel"), cancel, { small: true }),
@@ -818,10 +1217,55 @@ function goalForm(choices) {
   ]);
 }
 
+const goalScope = (goal) => (goal.habitId === ALL_HABITS ? t("allHabits") : habitName(habits().find((h) => h.id === goal.habitId)));
+
+function goalFacts(goal) {
+  const facts = factsOf().filter((f) => !f.habit.archived);
+  return goal.habitId === ALL_HABITS ? facts : facts.filter((f) => f.habit.id === goal.habitId);
+}
+
+// A rate to keep each week or month, or the last one to beat: the running period so far, where it is heading,
+// and how the last whole ones went.
+function periodGoalRow(goal) {
+  const g = rememberAll(`goal:${goal.id}`, JSON.stringify([goal]), () => periodGoal(data(), goalFacts(goal), goal, today()));
+  const beat = goal.kind === "beat";
+  const title = t(beat ? "goalBeatTitle" : "goalRateTitle", { scope: goalScope(goal), rate: percent(goal.target), unit: t(`goalUnit_${goal.unit}`), last: t(`goalLast_${goal.unit}`) });
+  const pct = g.rate == null ? 0 : Math.round(g.rate * 100);
+  const tone = { ahead: " is-done", behind: " is-behind", empty: "", noBar: "" }[g.status];
+  const status = {
+    ahead: mark(t("goalOnTrack"), "green"),
+    behind: mark(t("goalBehind"), "yellow"),
+    empty: mark(t("goalNothingDue")),
+    noBar: mark(t(`goalNoBar_${goal.unit}`)),
+  }[g.status];
+  return itemRow({
+    id: goal.id,
+    tape: el("span", { class: `tape item-tape${tone}`, textContent: g.rate == null ? "–" : `${pct}%` }),
+    body: [
+      el("p", { class: "item-title", textContent: title }),
+      el("div", { class: "bar", role: "progressbar", "aria-label": title, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": pct }, [
+        el("span", { class: "bar-fill", style: `width:${pct}%` }),
+        g.bar != null ? el("span", { class: "bar-pace", style: `left:${g.bar * 100}%`, title: t("goalBar") }) : null,
+      ]),
+      el("p", { class: "item-marks" }, [
+        mark(t(`goalSoFar_${goal.unit}`, { rate: percent(g.rate) })),
+        g.projected != null && g.rate != null ? mark(t("projectedRate", { rate: percent(g.projected) })) : null,
+        beat && g.bar != null ? mark(t(`goalLastWas_${goal.unit}`, { rate: percent(g.bar) })) : null,
+        beat && g.sameDaysBefore != null && g.rate != null ? deltaMark("rate", g.rate, g.sameDaysBefore) : null,
+        status,
+        g.of > 1 ? mark(t(`goalHistory_${goal.unit}`, { met: g.met, count: g.of })) : null,
+        g.of === 1 ? mark(t(`${g.met ? "goalLastMet" : "goalLastMissed"}_${goal.unit}`)) : null,
+      ]),
+    ],
+    side: el("div", { class: "item-x" }, [iconButton("x", t("removeGoal"), () => undoable(t("goalRemoved"), [{ t: "delGoal", id: goal.id }], () => store.commit({ t: "goal", goal })))]),
+  });
+}
+
 const stat = (label, value) => el("div", { class: "stat" }, [el("dt", { textContent: label }), el("dd", { textContent: value })]);
 
-function cellText(habit, value, lvl) {
+function cellText(habit, value, lvl, list = []) {
   if (lvl === "off") return t("cell_off");
+  if (isTracked(habit) && list.length) return t("cell_sessions", { count: list.length, total: amountText(habit, list.reduce((a, b) => a + b, 0)) });
   if (isAmount(habit)) return t("cell_amount", { value: num(value), target: num(habit.target || 1) });
   if (habit.type === "avoid") return t(lvl < 0 ? "cell_slipped" : "cell_clean");
   return t(value ? "cell_done" : "cell_missed") + (value > 1 ? ` ×${value}` : "");
@@ -835,7 +1279,7 @@ function heatmap(habit) {
   const cells = levels.map((_, i) => {
     const date = addDays(first, i);
     const level = date > now ? null : levels[i] ?? "before";
-    const text = level == null || level === "before" ? "" : `${fmtDay(date)}: ${cellText(habitAt(habit, date), entry(d, habit.id, date), level)}`;
+    const text = level == null || level === "before" ? "" : `${fmtDay(date)}: ${cellText(habitAt(habit, date), entry(d, habit.id, date), level, sessionsOn(d, habit.id, date))}`;
     return { level, text };
   });
   return heatmapGrid(cells, { label: t("heatmapLabel", { name: habitName(habit) }), hint: t("heatmapHint") });
@@ -927,10 +1371,7 @@ function kpiText(key, v) {
 function deltaMark(key, now, before) {
   if (now == null || before == null) return null;
   const diff = PERCENT_KPIS.has(key) ? Math.round((now - before) * 100) : tenth(now - before);
-  if (!diff) return mark("±0");
-  const good = LOWER_BETTER.has(key) ? diff < 0 : diff > 0;
-  const text = `${diff > 0 ? "+" : "−"}${num(Math.abs(diff))}`;
-  return mark(PERCENT_KPIS.has(key) ? t("pts", { value: text }) : text, good ? "green" : "red");
+  return signedMark(diff, { wrap: PERCENT_KPIS.has(key) ? (value) => t("pts", { value }) : undefined, higherBetter: !LOWER_BETTER.has(key), format: num });
 }
 
 function currentRange() {
@@ -941,7 +1382,8 @@ function currentRange() {
   return rangeFor("custom", today(), { from: p.from, to: p.to, back: p.back });
 }
 
-const factsIn = (facts, group) => (group ? facts.filter((f) => groupOf(f.habit) === group) : facts);
+const factsIn = (facts, group) => (group ? facts.filter((f) => groupsOf(f.habit).includes(group)) : facts);
+const allGroups = () => [...new Set(habits().flatMap(groupsOf))].sort();
 
 function compareLabel(unit, mode, ranges) {
   if (mode === "best") return t("bestWas", { period: rangeText(unit, ranges[0]) });
@@ -951,7 +1393,7 @@ function compareLabel(unit, mode, ranges) {
 
 function compared() {
   const p = ui.period;
-  if (p.group && !habits().some((h) => groupOf(h) === p.group)) p.group = "";
+  if (p.group && !allGroups().includes(p.group)) p.group = "";
   const range = currentRange();
   const key = JSON.stringify([p.unit, p.back, p.compare, p.full, p.from, p.to, p.group, getLanguage()]);
   return rememberAll("compare", key, () => {
@@ -960,7 +1402,7 @@ function compared() {
     const now = measure(data(), facts, range);
     // Today, set against a whole day, counts what is still open as not done yet.
     if (p.unit === "day" && range.cut === today() && now.pending) now.rate = now.done / (now.due + now.pending);
-    return { range, facts, now, before, label: before ? compareLabel(p.unit, p.compare, ranges) : "" };
+    return { range, facts, now, before, ranges, label: before ? compareLabel(p.unit, p.compare, ranges) : "" };
   });
 }
 
@@ -1037,7 +1479,7 @@ function compareControls(range) {
   if (range.cut < range.to) {
     controls.push(pillSelect(t("countBy"), "period:full", p.full ? "full" : "same", [["same", t("sameDays")], ["full", t("wholePeriod")]], (v) => set({ full: v === "full" })));
   }
-  const groups = [...new Set(habits().map(groupOf).filter(Boolean))].sort();
+  const groups = allGroups();
   if (groups.length) {
     controls.push(pillSelect(t("group"), "period:group", p.group, [["", t("allGroups")], ...groups.map((g) => [g, g])], (v) => set({ group: v, details: null })));
   }
@@ -1080,6 +1522,16 @@ function exportMetrics() {
 
 const trendLabel = (unit, r) => ({ short: tickText(unit, r), long: rangeText(unit, r) });
 
+// Days marked with an event, placed on the chart's period that holds them.
+function chartNotes(ranges) {
+  const events = rememberAll("events", "", () => eventsIn(data(), MIN_DATE, today()));
+  const out = [];
+  ranges.forEach((r, i) => {
+    for (const e of events) if (e.date >= r.from && e.date <= r.cut) out.push({ i, text: `${fmtDay(e.date, shortDay)} · ${e.text}` });
+  });
+  return out;
+}
+
 function trendCharts(range, facts) {
   const p = ui.period;
   const key = JSON.stringify([p.unit, p.back, p.from, p.to, p.group, p.overlay]);
@@ -1106,7 +1558,7 @@ function trendCharts(range, facts) {
   ]);
   const out = [el("article", { class: "item" }, [
     el("div", { class: "item-meta" }, [el("p", { class: "chart-title", textContent: title }), overlay]),
-    lineChart({ label: title, labels, series, format: (v) => kpiText(kpi, v), ...scale, tableSummary: t("showTable") }),
+    lineChart({ label: title, labels, series, format: (v) => kpiText(kpi, v), ...scale, tableSummary: t("showTable"), notes: chartNotes(ranges) }),
   ])];
   if (!SCALE_KPIS.has(kpi) && !p.group && measures.some((m) => m.mood != null || m.energy != null)) {
     out.push(el("article", { class: "item" }, [
@@ -1153,6 +1605,16 @@ function habitDetails(row, range, facts) {
   });
   const metric = avoid ? t("kpi_slips") : t("kpi_rate");
   const distributionTitle = t("distributionLabel", { span: periodsText(p.unit, ranges.length) });
+  const labels = ranges.map((r) => trendLabel(p.unit, r));
+  const perSession = isTracked(rule) && measures.some((m) => m.rows[0]?.perSession != null)
+    ? lineChart({
+      label: t("trendOf", { metric: `${habitName(habit)} · ${t("avgPerSession")}`, span: periodsText(p.unit, ranges.length) }),
+      labels,
+      series: [{ name: t("avgPerSession"), tone: "blue", values: measures.map((m) => m.rows[0]?.perSession ?? null) }],
+      format: (v) => amountText(rule, v),
+      tableSummary: t("showTable"),
+    })
+    : null;
   return el("div", { class: "habit-details" }, [
     lineChart({
       label: t("trendOf", { metric: `${habitName(habit)} · ${metric}`, span: periodsText(p.unit, ranges.length) }),
@@ -1161,7 +1623,10 @@ function habitDetails(row, range, facts) {
       format: avoid ? num : percent,
       ...(avoid ? { min: 0 } : { min: 0, max: 1 }),
       tableSummary: t("showTable"),
+      notes: chartNotes(ranges),
     }),
+    perSession ? el("p", { class: "chart-title", textContent: t("avgPerSession") }) : null,
+    perSession,
     extremes ? el("p", { class: "item-marks" }, [
       mark(t("bestPeriod", { period: rangeText(p.unit, extremes.best), rate: percent(extremes.best.rate) }), "green"),
       mark(t("worstPeriod", { period: rangeText(p.unit, extremes.worst), rate: percent(extremes.worst.rate) })),
@@ -1172,8 +1637,21 @@ function habitDetails(row, range, facts) {
   ]);
 }
 
-// `before` is the comparison's figures for this habit, or null when nothing is compared.
-function compareRow(row, before, range, facts) {
+// Sessions, their total and the average per session, each against the compared period.
+function sessionFigures(row, was) {
+  const delta = (key, now, then) => (was ? deltaMark(key, now, then) : null);
+  return [
+    mark(t("sessionsCount", countOf(row.sessions))),
+    delta("sessions", row.sessions, was?.sessions ?? 0),
+    mark(amountText(row.rule, row.measured)),
+    delta("measured", row.measured, was?.measured ?? 0),
+    row.perSession != null ? mark(t("perSessionValue", { value: amountText(row.rule, row.perSession) })) : null,
+    row.perSession != null && was?.perSession != null ? delta("perSession", row.perSession, was.perSession) : null,
+  ];
+}
+
+// `before` is the comparison's figures for this habit, or null when nothing is compared; `was` its raw row.
+function compareRow(row, before, range, facts, was) {
   const p = ui.period;
   const { habit, rule } = row;
   const open = p.details === habit.id;
@@ -1183,8 +1661,9 @@ function compareRow(row, before, range, facts) {
     marks.push(mark(t("cleanDays", countOf(row.clean))));
     if (row.longestClean) marks.push(mark(`${t("kpi_longestClean")}: ${units(Math.round(row.longestClean), "day")}`));
   } else if (row.due) marks.push(mark(t("doneOfDue", { done: num(row.done), due: num(row.due) })));
-  else if (row.total && !isAmount(rule)) marks.push(mark(t("loggedTimes", countOf(row.total))));
+  else if (row.total && !isAmount(rule) && !isTracked(rule)) marks.push(mark(t("loggedTimes", countOf(row.total))));
   if (isAmount(rule) && row.total) marks.push(mark(`${num(row.total)} ${unitOf(rule)}`.trim()));
+  if (isTracked(rule) && row.sessions) marks.push(...sessionFigures(row, was));
   // Slips and rates cannot be set against each other, as when the habit's type changed in between.
   const comparable = before && (!before.key || !now.key || before.key === now.key);
   if (comparable && (before.value != null || now.value != null)) {
@@ -1222,7 +1701,7 @@ function compareRows(now, before, range, facts) {
   return now.rows
     .filter((r) => r.due || r.slips || r.total)
     .sort((a, b) => change(b) - change(a))
-    .map((r) => compareRow(r, before ? rowFigures(was.get(r.habit.id)) : null, range, facts));
+    .map((r) => compareRow(r, before ? rowFigures(was.get(r.habit.id)) : null, range, facts, before ? was.get(r.habit.id) ?? null : null));
 }
 
 function yearExtras(m) {
@@ -1235,33 +1714,233 @@ function yearExtras(m) {
   ]);
 }
 
+const inRange = (facts, range) => facts.some((f) => f.start <= range.cut && f.end >= range.from);
+
+// Changes smaller than half a point read as flat.
+const FLAT = 0.005;
+
+// Where a running week, month or year is heading at the last two weeks' pace.
+function forecastMarks(range, facts) {
+  const p = ui.period;
+  if (p.unit === "day" || range.cut >= range.to) return null;
+  const f = rememberAll("forecast", JSON.stringify([range, p.group]), () => forecast(data(), facts, range, today()));
+  if (!f) return null;
+  const tone = f.rate > f.now + FLAT ? "green" : f.rate < f.now - FLAT ? "red" : null;
+  return el("p", { class: "item-marks" }, [
+    mark(t("forecastRate", { rate: percent(f.rate), date: fmtDay(range.to, shortDay) }), tone),
+    mark(t("forecastPace", { rate: percent(f.pace) })),
+  ]);
+}
+
 function compareLane() {
   const p = ui.period;
   const { range, facts, now, before, label } = compared();
   const rows = [periodNav(range), compareControls(range)];
-  if (facts.some((f) => f.start <= range.cut && f.end >= range.from)) {
+  if (inRange(facts, range)) {
     const kpis = shownKpis(now, before);
     if (!kpis.includes(p.kpi)) p.kpi = "rate";
     rows.push(el("article", { class: "item" }, [
       el("p", { class: "meta-label", textContent: before ? t("comparedWith", { period: label }) : t("noComparison") }),
       el("div", { class: "kpis" }, kpis.map((key) => kpiTile(key, now, before))),
+      forecastMarks(range, facts),
       p.unit === "year" ? yearExtras(now) : null,
     ]));
     rows.push(...trendCharts(range, facts));
-    rows.push(...compareRows(now, before, range, facts));
   } else {
     rows.push(el("p", { class: "lane-empty", textContent: t("compareEmpty") }));
   }
   return lane("green", t("compare"), { tools: periodTools(), rows });
 }
 
+const NOTABLE_CHANGE = 0.1;
+
+// Days in `from`..`to` on a break that covers every habit.
+function breakDays(from, to) {
+  let n = 0;
+  for (let d = from; d <= to; d = addDays(d, 1)) if ((data().breaks ?? []).some((b) => !b.habitId && b.from <= d && d <= b.to)) n++;
+  return n;
+}
+
+function whyLane() {
+  const { range, now, before, ranges, label } = compared();
+  if (!before) return lane("purple", t("whatChanged"), { rows: [], empty: t("noComparison") });
+  const was = new Map(before.rows.map((r) => [r.habit.id, r]));
+  const moved = now.rows
+    .filter((r) => r.rule.type !== "avoid" && r.rate != null && was.get(r.habit.id)?.rate != null)
+    .map((r) => ({ r, diff: r.rate - was.get(r.habit.id).rate }));
+  const items = [];
+  for (const { r, diff } of moved.filter((m) => m.diff <= -NOTABLE_CHANGE).sort((a, b) => a.diff - b.diff).slice(0, 3)) {
+    items.push([t("whyHabitDown", { habit: habitName(r.habit), now: percent(r.rate), before: percent(r.rate - diff) }), "red"]);
+  }
+  const counts = tagCounts(data(), range.from, range.cut);
+  const usual = new Map();
+  for (const r of ranges) for (const [id, n] of tagCounts(data(), r.from, r.cut)) usual.set(id, (usual.get(id) ?? 0) + n / ranges.length);
+  for (const tag of tagsOf()) {
+    const n = counts.get(tag.id) ?? 0;
+    const then = usual.get(tag.id) ?? 0;
+    if (n >= then + 1) items.push([t("whyTag", { tag: tagName(tag), count: n, usual: num(tenth(then)) }), "yellow"]);
+  }
+  for (const key of ["mood", "energy"]) {
+    if (now[key] != null && before[key] != null && Math.abs(now[key] - before[key]) >= 0.3) {
+      items.push([t(`why_${key}`, { now: num(tenth(now[key])), before: num(tenth(before[key])) }), now[key] < before[key] ? "red" : "green"]);
+    }
+  }
+  const off = breakDays(range.from, range.cut);
+  if (off) items.push([t("whyBreak", { count: off }), null]);
+  for (const { r, diff } of moved.filter((m) => m.diff >= NOTABLE_CHANGE).sort((a, b) => b.diff - a.diff).slice(0, 2)) {
+    items.push([t("whyHabitUp", { habit: habitName(r.habit), now: percent(r.rate), before: percent(r.rate - diff) }), "green"]);
+  }
+  return lane("purple", t("whatChanged"), {
+    count: label,
+    rows: items.map(([text, tone]) => el("article", { class: "item" }, [el("p", { class: "item-marks" }, [mark(text, tone)])])),
+    empty: t("whyEmpty"),
+  });
+}
+
+
+// Every habit together, day by day: the share of what was due that got done.
+function calendarLane() {
+  const now = today();
+  const first = addDays(weekStart(now), -7 * (HEATMAP_WEEKS - 1));
+  const facts = factsOf();
+  const { due, done } = rememberAll("calendar", "", () => dailyScores(facts, first, now));
+  const started = facts.reduce((min, f) => (min && min < f.start ? min : f.start), null) ?? now;
+  const days = data().days ?? {};
+  const names = new Map(tagsOf().map((x) => [x.id, tagName(x)]));
+  const cells = Array.from({ length: HEATMAP_WEEKS * 7 }, (_, i) => {
+    const date = addDays(first, i);
+    if (date > now) return { level: null, text: "" };
+    if (date < started) return { level: "before", text: "" };
+    const day = days[date] ?? {};
+    const extra = [
+      day.mood ? `${t("mood")}: ${moodText(day.mood)}` : "",
+      ...(day.tags ?? []).map((id) => names.get(id)).filter(Boolean),
+    ].filter(Boolean).join(" · ");
+    const text = (body) => `${fmtDay(date)}: ${body}${extra ? ` · ${extra}` : ""}`;
+    if (!due[i]) return { level: "off", text: text(t("calendarNone")) };
+    const rate = done[i] / due[i];
+    return { level: rate ? Math.min(4, Math.ceil(rate * 4)) : 0, text: text(t("doneOfDue", { done: done[i], due: due[i] })) };
+  });
+  return lane("blue", t("calendarTitle"), {
+    tools: [legend()],
+    rows: [el("article", { class: "item" }, [heatmapGrid(cells, { label: t("calendarLabel"), hint: t("heatmapHint") })])],
+  });
+}
+
+// The chosen habits' completion on one chart; avoid habits count slips, on another scale, so they stay out.
+function habitsChart(range, facts) {
+  const p = ui.period;
+  const choices = facts.filter((f) => f.habit.type !== "avoid" && !f.habit.archived);
+  if (!choices.length) return [];
+  const ids = new Set(choices.map((f) => f.habit.id));
+  ui.chartHabits = (ui.chartHabits ?? choices.slice(0, 3).map((f) => f.habit.id)).filter((id) => ids.has(id));
+  const picked = choices.filter((f) => ui.chartHabits.includes(f.habit.id));
+  const key = JSON.stringify([p.unit, p.back, p.from, p.to, ui.chartHabits]);
+  const { ranges, series } = rememberAll("habitsChart", key, () => {
+    const list = rangesWithData(facts, trendRanges(p.unit, range), { keepLast: true });
+    return {
+      ranges: list,
+      series: picked.map((f, i) => ({ name: habitName(f.habit), tone: CHART_TONES[i], values: list.map((r) => rateIn([f], r)) })),
+    };
+  });
+  const full = ui.chartHabits.length >= CHART_TONES.length;
+  const chips = choices.map((f) => {
+    const on = ui.chartHabits.includes(f.habit.id);
+    return el("button", {
+      type: "button",
+      class: "chip",
+      "aria-pressed": String(on),
+      disabled: !on && full,
+      "data-focus-key": `chart:${f.habit.id}`,
+      textContent: habitName(f.habit),
+      onclick: () => {
+        ui.chartHabits = on ? ui.chartHabits.filter((id) => id !== f.habit.id) : [...ui.chartHabits, f.habit.id];
+        render();
+      },
+    });
+  });
+  const title = t("trendOf", { metric: t("kpi_rate"), span: periodsText(p.unit, ranges.length) });
+  return [el("article", { class: "item" }, [
+    el("p", { class: "chart-title", textContent: t("habitsChart") }),
+    el("p", { class: "hint", textContent: t("chartPick", { count: CHART_TONES.length }) }),
+    el("div", { class: "chips", role: "group", "aria-label": t("chartHabits") }, chips),
+    series.length ? lineChart({ label: title, labels: ranges.map((r) => trendLabel(p.unit, r)), series, format: percent, min: 0, max: 1, tableSummary: t("showTable"), notes: chartNotes(ranges) }) : null,
+  ])];
+}
+
+function byHabitLane() {
+  const { range, facts, now, before } = compared();
+  const rows = [periodNav(range), compareControls(range)];
+  if (inRange(facts, range)) rows.push(...habitsChart(range, facts), ...compareRows(now, before, range, facts));
+  else rows.push(el("p", { class: "lane-empty", textContent: t("compareEmpty") }));
+  return lane("green", t("progress_byHabit"), { tools: periodTools(), rows });
+}
+
+function tagInsight(e) {
+  return el("article", { class: "item" }, [
+    el("p", { class: "item-title", textContent: t("tagEffect", { tag: tagName(e.tag), on: percent(e.on), off: percent(e.off) }) }),
+    el("p", { class: "item-marks" }, [
+      mark(t("taggedDays", { count: e.days })),
+      e.worst ? mark(t("tagWorst", { habit: habitName(e.worst.habit), on: percent(e.worst.on), off: percent(e.worst.off) }), "red") : null,
+      e.moodOn != null && e.moodOff != null ? mark(t("tagMood", { on: num(tenth(e.moodOn)), off: num(tenth(e.moodOff)) })) : null,
+    ]),
+  ]);
+}
+
+// Patterns need weeks of days to mean anything; a shorter period is read as the 90 days up to its end.
+const PATTERN_DAYS = 28;
+const PATTERN_FALLBACK = 90;
+const PATTERN_MAX = 365;
+
 function patternsLane(active) {
-  const [pairs, moods] = rememberAll("patterns", "", () => [correlations(data(), active, today()), moodLinks(data(), active, today())]);
-  const rows = [
+  const { range } = compared();
+  const own = daysBetween(range.from, range.cut) + 1;
+  const opts = { days: own >= PATTERN_DAYS ? Math.min(own, PATTERN_MAX) : PATTERN_FALLBACK, to: range.cut };
+  const [pairs, moods, tags] = rememberAll("patterns", JSON.stringify(opts), () => [correlations(data(), active, today(), opts), moodLinks(data(), active, today(), opts), tagEffects(data(), active, today(), opts)]);
+  const span = spanText(addDays(opts.to, -(opts.days - 1)), opts.to);
+  const found = [
+    ...tags.map(tagInsight),
     ...pairs.map((c) => insight(t("corrWith", { a: habitName(c.a), b: habitName(c.b), withA: percent(c.withA), withoutA: percent(c.withoutA) }))),
     ...moods.map((m) => insight(t("moodLink", { habit: habitName(m.habit), done: num(m.done), missed: num(m.missed) }))),
   ];
-  return lane("purple", t("patterns"), { rows, empty: t("patternsEmpty") });
+  const rows = [
+    own < PATTERN_DAYS ? el("p", { class: "hint", textContent: t("patternsShort", { count: PATTERN_FALLBACK, weeks: PATTERN_DAYS / 7 }) }) : null,
+    ...(found.length ? found : [el("p", { class: "lane-empty", textContent: t("patternsEmpty") })]),
+  ].filter(Boolean);
+  return lane("purple", t("patterns"), { count: span, rows });
+}
+
+// Each group's rate in the period against the one compared, so a habit in several groups counts in each.
+function groupsLane() {
+  const groups = allGroups();
+  if (!groups.length) return null;
+  const p = ui.period;
+  const { range } = compared();
+  const key = JSON.stringify([p.unit, p.back, p.compare, p.full, p.from, p.to, groups]);
+  const list = rememberAll("groups", key, () => groups.map((name) => {
+    const facts = factsIn(factsOf(), name);
+    const { before } = compare(data(), facts, p.unit, range, p.compare, { full: p.full });
+    return { name, count: facts.length, now: rateIn(facts, range), before: before?.rate ?? null };
+  }));
+  const show = (name) => {
+    Object.assign(p, { group: name, details: null });
+    ui.focus = "period:group";
+    render();
+  };
+  return lane("blue", t("groupsTitle"), {
+    rows: list.map((g) => itemRow({
+      id: `group:${g.name}`,
+      tape: el("span", { class: "tape item-tape", textContent: percent(g.now) }),
+      body: [
+        el("p", { class: "item-title", textContent: g.name }),
+        el("p", { class: "item-marks" }, [
+          mark(t("habits", { count: g.count })),
+          deltaMark("rate", g.now, g.before),
+          p.group === g.name ? mark(t("groupShown"), "green") : textButton(t("groupShow"), () => show(g.name), { small: true }),
+        ]),
+      ],
+    })),
+  });
 }
 
 function habitKind(habit) {
@@ -1269,6 +1948,7 @@ function habitKind(habit) {
   if (habit.type === "weekly") kind += ` · ${t("perWeek", { count: habit.target })}`;
   if (habit.type === "monthly") kind += ` · ${t("perMonth", { count: habit.target })}`;
   if (isAmount(habit)) kind += ` · ${t("perDayUnit", { count: num(habit.target), unit: unitOf(habit) })}`;
+  if (isTracked(habit)) kind += ` · ${habit.minimum > 0 ? t("atLeastEach", { amount: amountText(habit, habit.minimum) }) : unitOf(habit) || habit.track === "time" ? t(`tracks_${habit.track}`, { unit: unitOf(habit) }) : t("tracks_amountPlain")}`;
   return kind;
 }
 
@@ -1303,20 +1983,37 @@ function statsRow(habit, open) {
 }
 
 function startGoal(choices) {
-  ui.goalDraft = { habitId: choices[0].id, target: "30", deadline: addDays(today(), 30) };
+  ui.goalDraft = { kind: "total", habitId: choices[0].id, target: "30", deadline: addDays(today(), 30), pct: "80", unit: "month" };
   ui.focus = "goal:target";
   render();
 }
 
-function progressView() {
-  const active = activeHabits();
+function progressTabs() {
+  const pick = (tab) => {
+    ui.progressTab = tab;
+    write(local, PROGRESS_TAB_KEY, tab);
+    render();
+  };
+  return el("nav", { class: "progress-tabs", "aria-label": t("progressViews") }, [
+    el("span", { class: "segmented" }, PROGRESS_TABS.map((tab) =>
+      el("button", { type: "button", class: "segment", "aria-pressed": String(ui.progressTab === tab), "data-focus-key": `progress:${tab}`, textContent: t(`progress_${tab}`), onclick: () => pick(tab) }))),
+  ]);
+}
+
+function overviewTab(active) {
+  if (!habits().length) return [lane("blue", t("compare"), { rows: [], empty: firstHabitLink() })];
+  return [compareLane(), whyLane(), calendarLane(), active.length ? patternsLane(active) : null];
+}
+
+function byHabitTab(active) {
   const byId = new Map(habits().map((h) => [h.id, h]));
-  const goals = data().goals.filter((g) => byId.has(g.habitId) && isDatedGoal(g));
-  const rows = goals.map((g) => goalRow(g, byId.get(g.habitId)));
+  const goals = data().goals.filter((g) => (byId.has(g.habitId) && isDatedGoal(g)) || ((g.habitId === ALL_HABITS || byId.has(g.habitId)) && isPeriodGoal(g)));
+  const rows = goals.map((g) => (isPeriodGoal(g) ? periodGoalRow(g) : goalRow(g, byId.get(g.habitId))));
   if (ui.goalDraft && active.length) rows.push(goalForm(active));
   const historyOpen = (h) => ui.statsOpen[h.id] ?? active.length <= 3;
   return [
-    habits().length ? compareLane() : null,
+    habits().length ? byHabitLane() : null,
+    habits().length ? groupsLane() : null,
     lane("purple", t("goals"), {
       count: goals.length ? t("goals", { count: goals.length }) : "",
       tools: active.length && !ui.goalDraft ? [textButton(t("addGoal"), () => startGoal(active), { plus: true })] : [],
@@ -1328,8 +2025,243 @@ function progressView() {
       rows: active.map((h) => statsRow(h, historyOpen(h))),
       empty: firstHabitLink(),
     }),
-    active.length ? patternsLane(active) : null,
   ];
+}
+
+function performanceTab() {
+  const withSessions = rememberAll("withSessions", "", () => new Set(Object.values(data().sessions ?? {}).flatMap(Object.keys)));
+  const list = habits().filter((h) => !h.archived && (isTracked(habitAt(h, today())) || withSessions.has(h.id)));
+  if (!list.length) {
+    return [lane("green", t("progress_performance"), { rows: [], empty: [`${t("performanceEmpty")} `, el("a", { href: "#habits", textContent: t("performanceSetUp") }), "."] })];
+  }
+  const p = ui.period;
+  const range = currentRange();
+  const [before] = comparisonRanges(p.unit, range, "previous", { full: p.full });
+  return [lane("green", t("progress_performance"), {
+    tools: periodTools(),
+    rows: [periodNav(range), el("p", { class: "hint", textContent: t("performanceHint") }), ...list.map((h) => performanceCard(h, range, before))],
+  })];
+}
+
+const changeMark = (change) => (change == null ? null : signedMark(Math.round(change * 100), { wrap: (v) => `${v}%`, format: num }));
+
+const MIN_POINTS = 2;
+// How far each measure has come is told from the first weeks of sessions.
+const FIRST_WEEKS = 4;
+
+function performanceCard(habit, range, before) {
+  const p = ui.period;
+  const defs = measureDefs(habit);
+  const f = rememberAll(`perf:${habit.id}`, JSON.stringify([p.unit, p.back, p.from, p.to, p.full]), () => {
+    const all = sessionsIn(data(), habit, MIN_DATE, range.cut);
+    const of = (from, to) => measureStats(habit, all.filter((s) => s.date >= from && s.date <= to));
+    const ranges = trendRanges(p.unit, range);
+    const trend = ranges.map((r) => of(r.from, r.cut));
+    // Periods before the first session are left off, keeping enough to draw a line.
+    const from = Math.max(0, Math.min(trend.findIndex((x) => x.main.count), ranges.length - MIN_POINTS));
+    const start = all[0]?.date;
+    return {
+      now: trend.at(-1),
+      was: before ? of(before.from, before.cut) : null,
+      all: measureStats(habit, all),
+      start,
+      first: start ? of(start, addDays(start, FIRST_WEEKS * 7 - 1)) : null,
+      ranges: ranges.slice(from),
+      trend: trend.slice(from),
+    };
+  });
+  const picked = defs.find((d) => d.id === ui.perfMeasure[habit.id]) ?? defs[0];
+  const tile = (def) => {
+    const { name } = measureLabel(habit, def);
+    const now = f.now[def.id];
+    const was = f.was?.[def.id];
+    return el("button", {
+      type: "button",
+      class: "kpi",
+      "aria-pressed": String(def === picked),
+      "data-focus-key": `perf:${habit.id}:${def.id}`,
+      onclick: () => {
+        ui.perfMeasure[habit.id] = def.id;
+        render();
+      },
+    }, [
+      el("span", { class: "kpi-label", textContent: name }),
+      el("span", { class: "kpi-value", textContent: measureText(habit, def, now.average) }),
+      el("span", { class: "kpi-delta" }, [
+        changeMark(improvement(def, now.average, was?.average)),
+        was?.average != null ? el("span", { class: "kpi-was", textContent: t("vsValue", { value: measureText(habit, def, was.average) }) }) : null,
+      ]),
+    ]);
+  };
+  const label = measureLabel(habit, picked);
+  const title = t("trendOf", { metric: `${habitName(habit)} · ${label.name}`, span: periodsText(p.unit, f.ranges.length) });
+  const best = f.all[picked.id].best;
+  const periodBest = f.now[picked.id].best;
+  const started = f.first?.[picked.id]?.average;
+  const showStart = started != null && f.start < range.from;
+  return el("article", { class: "item perf-card" }, [
+    el("p", { class: "item-title", textContent: habitName(habit) }),
+    el("p", { class: "item-marks" }, [
+      mark(t("sessionsCount", countOf(f.now.main.count))),
+      f.was ? deltaMark("sessions", f.now.main.count, f.was.main.count) : null,
+    ]),
+    el("p", { class: "meta-label", textContent: t("avgPerSession") }),
+    el("div", { class: "kpis" }, defs.map(tile)),
+    el("p", { class: "item-marks" }, [
+      periodBest ? mark(t("bestInPeriod", { value: measureText(habit, picked, periodBest.value) })) : null,
+      best ? mark(t("allTimeBest", { value: measureText(habit, picked, best.value), date: fmtDay(best.date, longDay) }), "green") : null,
+      showStart && f.now[picked.id].average != null
+        ? mark(t("sinceStart", { date: fmtDay(f.start, { month: "short", year: "numeric" }), from: measureText(habit, picked, started), to: measureText(habit, picked, f.now[picked.id].average) }))
+        : null,
+      showStart ? changeMark(improvement(picked, f.now[picked.id].average, started)) : null,
+    ]),
+    f.trend.some((x) => x[picked.id].average != null)
+      ? lineChart({
+        label: title,
+        labels: f.ranges.map((r) => trendLabel(p.unit, r)),
+        series: [{ name: label.name, tone: "blue", values: f.trend.map((x) => x[picked.id].average) }],
+        format: (v) => measureText(habit, picked, v),
+        min: 0,
+        tableSummary: t("showTable"),
+        notes: chartNotes(f.ranges),
+      })
+      : el("p", { class: "lane-empty", textContent: t("noMeasureYet") }),
+  ]);
+}
+
+function openDay(date) {
+  ui.day = date;
+  location.hash = "#today";
+}
+
+// Days with a day entry or a habit note, newest first.
+function journalDays() {
+  const d = data();
+  const dates = new Set([...Object.keys(d.days ?? {}), ...Object.keys(d.notes ?? {})]);
+  return [...dates].filter((date) => isIsoDate(date) && date <= today()).sort().reverse();
+}
+
+function journalEntry(date, names) {
+  const d = data();
+  const day = d.days?.[date] ?? {};
+  const habitNotes = Object.entries(d.notes?.[date] ?? {})
+    .map(([id, text]) => [habits().find((h) => h.id === id), text])
+    .filter(([habit, text]) => habit && text);
+  return el("article", { class: "item journal-entry" }, [
+    el("button", {
+      type: "button",
+      class: "btn-text journal-date",
+      "aria-label": t("openDay", { date: fmtDay(date, longDay) }),
+      textContent: fmtDay(date, { weekday: "long", ...longDay }),
+      onclick: () => openDay(date),
+    }),
+    el("p", { class: "item-marks" }, [
+      day.mood ? mark(`${t("mood")}: ${moodText(day.mood)}`) : null,
+      day.energy ? mark(energyText(day.energy)) : null,
+      ...(day.tags ?? []).filter((id) => names.has(id)).map((id) => mark(names.get(id), "yellow")),
+      day.event?.trim() ? mark(day.event.trim(), "blue") : null,
+    ]),
+    day.note ? el("p", { class: "journal-note", textContent: day.note }) : null,
+    ...habitNotes.map(([habit, text]) => el("p", { class: "journal-note" }, [el("strong", { textContent: `${habitName(habit)}: ` }), text])),
+  ]);
+}
+
+function journalLane() {
+  const j = ui.journal;
+  const d = data();
+  const names = new Map(tagsOf().map((x) => [x.id, tagName(x)]));
+  if (j.tag && !names.has(j.tag)) j.tag = "";
+  const q = j.q.trim().toLowerCase();
+  const matches = (date) => {
+    const day = d.days?.[date] ?? {};
+    if (j.tag && !day.tags?.includes(j.tag)) return false;
+    const habitNotes = Object.values(d.notes?.[date] ?? {});
+    const written = day.note || day.event?.trim() || day.mood || day.energy || day.tags?.some((id) => names.has(id)) || habitNotes.some(Boolean);
+    if (!written) return false;
+    if (!q) return true;
+    const text = [day.note ?? "", day.event ?? "", ...habitNotes, ...(day.tags ?? []).map((id) => names.get(id) ?? "")].join(" ").toLowerCase();
+    return text.includes(q);
+  };
+  const days = journalDays().filter(matches);
+  const search = el("input", {
+    type: "search",
+    class: "unit-input",
+    value: j.q,
+    placeholder: t("journalSearch"),
+    "aria-label": t("journalSearch"),
+    "data-focus-key": "journal:q",
+    oninput: () => {
+      Object.assign(j, { q: search.value, shown: JOURNAL_PAGE });
+      render();
+    },
+  });
+  const filters = [search];
+  if (names.size) {
+    filters.push(pillSelect(t("tags"), "journal:tag", j.tag, [["", t("allTags")], ...names], (v) => {
+      Object.assign(j, { tag: v, shown: JOURNAL_PAGE });
+      render();
+    }));
+  }
+  const more = days.length > j.shown
+    ? textButton(t("showAll", { count: days.length }), () => {
+      j.shown = days.length;
+      render();
+    }, { small: true })
+    : null;
+  const filtered = Boolean(q || j.tag);
+  return lane("purple", t("progress_journal"), {
+    count: days.length ? t("entries", { count: days.length }) : "",
+    rows: [
+      el("div", { class: "item-meta journal-filters" }, filters),
+      ...days.slice(0, j.shown).map((date) => journalEntry(date, names)),
+      ...(days.length ? [] : [el("p", { class: "lane-empty", textContent: t(filtered ? "journalNoMatch" : "journalEmpty") })]),
+      more,
+    ].filter(Boolean),
+  });
+}
+
+function tagRow(tag, uses) {
+  const name = el("input", {
+    class: "unit-input",
+    value: tag.name,
+    maxLength: 40,
+    "aria-label": t("tagName"),
+    "data-focus-key": `${tag.id}:tagName`,
+    oninput: () => store.commit({ t: "tag", tag: { ...tag, name: name.value } }, { quiet: true }),
+    onchange: () => render(),
+    onkeydown: (e) => e.key === "Enter" && name.blur(),
+  });
+  // Undo puts the tag back on the days it was taken off.
+  const remove = () => {
+    const days = Object.entries(data().days ?? {}).filter(([, day]) => day.tags?.includes(tag.id)).map(([date, day]) => [date, day.tags]);
+    undoable(t("tagRemoved"), [{ t: "delTag", id: tag.id }], () => commitAll([{ t: "tag", tag }, ...days.map(([date, tags]) => ({ t: "day", date, patch: { tags } }))]));
+  };
+  return el("article", { class: "item" }, [
+    el("div", { class: "edit-row" }, [
+      el("div", { class: "item-meta" }, [name, mark(t("tagUsed", { count: uses }))]),
+      el("div", { class: "item-actions" }, [iconButton("x", t("removeTag"), remove)]),
+    ]),
+  ]);
+}
+
+function tagsLane() {
+  const uses = tagCounts(data());
+  const add = () => {
+    const tag = newTag("");
+    ui.focus = `${tag.id}:tagName`;
+    render();
+  };
+  return lane("yellow", t("tags"), {
+    tools: [textButton(t("addTag"), add, { plus: true })],
+    rows: tagsOf().map((tag) => tagRow(tag, uses.get(tag.id) ?? 0)),
+    empty: t("tagsEmpty"),
+  });
+}
+
+function progressView() {
+  const active = activeHabits();
+  const tab = { overview: overviewTab, byHabit: byHabitTab, performance: performanceTab, journal: () => [journalLane(), tagsLane()] }[ui.progressTab];
+  return [progressTabs(), ...tab(active)];
 }
 
 function addHabit(template) {
@@ -1340,6 +2272,7 @@ function addHabit(template) {
       type: template.type,
       target: template.target ?? DEFAULT_TARGET[template.type],
       unit: template.unit ? t(`unit_${template.unit}`) : "",
+      ...(template.track ? { track: template.track } : {}),
     });
   }
   ui.focus = `${habit.id}:name`;
@@ -1390,6 +2323,115 @@ function scheduleFields(habit, patch) {
   return [repeats, el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("everyN") }), every, el("span", { class: "meta-label", textContent: t("daysWord") })])];
 }
 
+function trackFields(habit, patchRule) {
+  const track = el(
+    "select",
+    { class: "pill-select", "data-focus-key": `${habit.id}:track`, onchange: () => patchRule({ track: track.value }) },
+    ["", "time", "amount"].map((k) => el("option", { value: k, textContent: t(`track_${k || "none"}`) })),
+  );
+  track.value = isTracked(habit) ? habit.track : "";
+  const fields = [labelled(t("trackLabel"), track)];
+  if (!isTracked(habit)) return fields;
+  const minimum = el("input", {
+    type: "number",
+    class: "num-input",
+    min: 0,
+    step: "any",
+    inputMode: "decimal",
+    value: habit.minimum || 0,
+    "data-focus-key": `${habit.id}:minimum`,
+    onchange: () => patchRule({ minimum: Math.max(0, Number(minimum.value) || 0) }),
+  });
+  fields.push(labelled(t("minimumLabel"), minimum, `${unitOf(habit)} ${t("minimumAfter")}`.trim()));
+  const combine = el(
+    "select",
+    { class: "pill-select", "data-focus-key": `${habit.id}:combine`, onchange: () => patchRule({ combine: combine.value }) },
+    ["add", "separate"].map((k) => el("option", { value: k, textContent: t(`combine_${k}`) })),
+  );
+  combine.value = habit.combine === "separate" ? "separate" : "add";
+  fields.push(labelled(t("combineLabel"), combine));
+  return fields;
+}
+
+const MEASURE_PRESETS = [
+  { key: "distance", unit: "km" },
+  { key: "reps", unit: "" },
+  { key: "weight", unit: "kg" },
+  { key: "pages", unit: "" },
+  { key: "rating", unit: "/5" },
+  { key: "custom", unit: "" },
+];
+const MAX_MEASURES = 3;
+
+// What each session measures besides its time or amount, and one figure worked out from two of them.
+function measureFields(habit, patch) {
+  const list = habit.measures ?? [];
+  const set = (next) => patch({ measures: next.length ? next : undefined, ratio: validRatio({ ...habit, measures: next }) });
+  const change = (m, field, value, opts) => patch({ measures: list.map((x) => (x.id === m.id ? { ...x, [field]: value } : x)) }, opts);
+  const betterSelect = (key, value, label, onchange) => pillSelect(label, key, value, [["higher", t("better_higher")], ["lower", t("better_lower")]], onchange);
+  const rows = list.map((m) => {
+    const name = el("input", {
+      class: "unit-input",
+      value: m.name,
+      maxLength: 30,
+      placeholder: t("measureName"),
+      "aria-label": t("measureName"),
+      "data-focus-key": `${habit.id}:measure:${m.id}`,
+      oninput: () => change(m, "name", name.value, { quiet: true }),
+      onchange: () => render(),
+    });
+    const unit = el("input", {
+      class: "num-input",
+      value: m.unit,
+      maxLength: 12,
+      placeholder: t("unitPlaceholder"),
+      "aria-label": t("measureUnit", { name: measureLabel(habit, m).name }),
+      "data-focus-key": `${habit.id}:measureUnit:${m.id}`,
+      oninput: () => change(m, "unit", unit.value, { quiet: true }),
+      onchange: () => render(),
+    });
+    return el("div", { class: "measure-row" }, [
+      name,
+      unit,
+      betterSelect(`${habit.id}:better:${m.id}`, m.better, t("betterFor", { name: measureLabel(habit, m).name }), (v) => change(m, "better", v)),
+      iconButton("x", t("removeMeasure", { name: measureLabel(habit, m).name }), () => set(list.filter((x) => x.id !== m.id))),
+    ]);
+  });
+  const add = (preset) => {
+    const m = { id: uid(), name: preset.key === "custom" ? "" : t(`preset_${preset.key}`), unit: preset.unit, better: "higher" };
+    ui.focus = `${habit.id}:measure:${m.id}`;
+    set([...list, m]);
+  };
+  const presets = list.length < MAX_MEASURES
+    ? el("div", { class: "chips", role: "group", "aria-label": t("addMeasure") }, MEASURE_PRESETS.map((x) =>
+      el("button", { type: "button", class: "chip chip-small", "data-focus-key": `${habit.id}:preset:${x.key}`, onclick: () => add(x) }, [icon("plus"), el("span", { textContent: t(`preset_${x.key}`) })])))
+    : null;
+  const defs = [{ id: "main" }, ...list];
+  let ratio = null;
+  if (defs.length > 1) {
+    const r = habit.ratio;
+    const options = [["", t("ratioNone")]];
+    for (const a of defs) for (const b of defs) if (a.id !== b.id) options.push([`${a.id}|${b.id}`, measureLabel(habit, { id: "ratio", of: a.id, per: b.id }).name]);
+    // Time per distance is a pace: lower is better.
+    const guess = (of) => (of === "main" && habit.track === "time" ? "lower" : "higher");
+    ratio = el("div", { class: "measure-row" }, [
+      el("span", { class: "meta-label", textContent: t("ratioLabel") }),
+      pillSelect(t("ratioLabel"), `${habit.id}:ratio`, r ? `${r.of}|${r.per}` : "", options, (v) => {
+        const [of, per] = v.split("|");
+        patch({ ratio: v ? { of, per, better: guess(of) } : undefined });
+      }),
+      r ? betterSelect(`${habit.id}:ratioBetter`, r.better, t("betterFor", { name: t("ratioLabel") }), (v) => patch({ ratio: { ...r, better: v } })) : null,
+    ]);
+  }
+  return el("div", { class: "measures", role: "group", "aria-label": t("measuresLabel") }, [
+    el("p", { class: "meta-label", textContent: t("measuresLabel") }),
+    el("p", { class: "hint", textContent: t("measuresHint", { count: MAX_MEASURES }) }),
+    ...rows,
+    presets,
+    ratio,
+  ]);
+}
+
 const peersOf = (habit) => habits().filter((h) => Boolean(h.archived) === Boolean(habit.archived));
 
 // Swaps a habit with its neighbour in the list it is shown in.
@@ -1411,17 +2453,49 @@ function scheduleText(habit) {
   return t("schedule_daily");
 }
 
+// Other groups the habit counts in, for Progress, besides the one Today lists it under.
+function alsoInField(habit, patch) {
+  const first = groupOf(habit);
+  const extra = groupsOf(habit).filter((g) => g !== first);
+  const set = (list) => patch({ groups: list.length ? list : undefined });
+  const chips = allGroups().filter((g) => g !== first).map((g) => el("button", {
+    type: "button",
+    class: "chip chip-small",
+    "aria-pressed": String(extra.includes(g)),
+    "data-focus-key": `${habit.id}:also:${g}`,
+    textContent: g,
+    onclick: () => set(extra.includes(g) ? extra.filter((x) => x !== g) : [...extra, g]),
+  }));
+  const input = el("input", {
+    class: "unit-input",
+    placeholder: t("newGroup"),
+    "aria-label": t("alsoInNew"),
+    "data-focus-key": `${habit.id}:alsoNew`,
+    onkeydown: (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const name = input.value.trim();
+      input.value = "";
+      if (!name || name === first || extra.includes(name)) return;
+      ui.focus = `${habit.id}:also:${name}`;
+      set([...extra, name]);
+    },
+  });
+  input.setAttribute("list", "groups");
+  return el("span", { class: "meta-group", role: "group", "aria-label": t("alsoIn") }, [el("span", { class: "meta-label", textContent: t("alsoIn") }), ...chips, input]);
+}
+
 function habitSummary(habit) {
   return el("p", { class: "item-marks" }, [
     mark(habitKind(habit)),
     canSchedule(habit) ? mark(scheduleText(habit)) : null,
     habit.time ? mark(habit.time) : null,
-    groupOf(habit) ? mark(groupOf(habit)) : null,
+    ...groupsOf(habit).map((g) => mark(g)),
   ]);
 }
 
-const labelled = (label, input, after = "") =>
-  el("label", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: label }), input, after ? el("span", { class: "meta-label", textContent: after }) : null]);
+const labelled = (label, input, after = "", cls = "meta-group") =>
+  el("label", { class: cls }, [el("span", { class: "meta-label", textContent: label }), input, after ? el("span", { class: "meta-label", textContent: after }) : null]);
 
 // Asks once a day per habit how far back a rule change reaches.
 function patchRules(habit, patch) {
@@ -1437,7 +2511,8 @@ function commitRules(habit, patch, scope) {
   if (!current) return;
   ui.rulePrompt = null;
   if (changesRules(current, patch)) ui.rulesPicked[habit.id] = { day: today(), scope };
-  store.commit({ t: "habit", habit: withRules(current, patch, today(), scope) });
+  const next = withRules(current, patch, today(), scope);
+  commitAll([{ t: "habit", habit: next }, ...recountOps(data(), current, next)]);
 }
 
 function rulePromptRow(habit) {
@@ -1521,10 +2596,12 @@ function editRow(habit) {
     });
     fields.push(labelled(t("target"), target, t({ weekly: "timesWeek", monthly: "timesMonth", amount: "aDay", timer: "minDay" }[habit.type])));
   }
-  if (habit.type === "amount") {
+  if (canTrack(habit)) fields.push(...trackFields(habit, patchRule));
+  if (isTracked(habit)) fields.push(measureFields(habit, patch));
+  if (habit.type === "amount" || (isTracked(habit) && habit.track === "amount")) {
     const unit = el("input", {
       class: "unit-input",
-      value: habit.unit,
+      value: habit.unit ?? "",
       placeholder: t("unitPlaceholder"),
       "data-focus-key": `${habit.id}:unit`,
       oninput: () => patch({ unit: unit.value }, { quiet: true }),
@@ -1559,7 +2636,7 @@ function editRow(habit) {
   });
   // `list` is read-only as a property.
   group.setAttribute("list", "groups");
-  fields.push(labelled(t("group"), group));
+  fields.push(labelled(t("group"), group), alsoInField(habit, patch));
 
   const archive = () => {
     const now = data().habits.find((h) => h.id === habit.id);
@@ -1645,7 +2722,7 @@ function habitsView() {
   const breaks = [...(data().breaks ?? [])].sort((a, b) => (a.from < b.from ? 1 : a.from > b.from ? -1 : 0));
   const addBreak = () => store.commit({ t: "break", break: { id: uid(), from: today(), to: addDays(today(), 6), habitId: "" } });
   return [
-    el("datalist", { id: "groups" }, [...new Set(habits().map(groupOf).filter(Boolean))].map((name) => el("option", { value: name }))),
+    el("datalist", { id: "groups" }, allGroups().map((name) => el("option", { value: name }))),
     lane("yellow", t("habits"), {
       count: current.length ? t("habits", { count: current.length }) : "",
       tools: [current.length ? templatePicker() : null, textButton(t("addHabit"), () => addHabit(), { plus: true })],
@@ -1876,8 +2953,11 @@ const feedBody = () => new TextEncoder().encode(toIcs(data()));
 const remindSource = () => JSON.stringify(reminderTimes(activeHabits()));
 
 function shareText({ ids, name }) {
-  const shown = activeHabits().filter((h) => ids.includes(h.id));
-  return JSON.stringify(sharedProgress(data(), shown, today(), name ?? "", (h) => rateOf(h, 30)));
+  return rememberAll("share", JSON.stringify([ids, name]), () => {
+    const shown = activeHabits().filter((h) => ids.includes(h.id));
+    const factsFor = (hs) => factsOf().filter((f) => hs.some((h) => h.id === f.habit.id));
+    return JSON.stringify(sharedProgress(data(), shown, today(), name ?? "", (h) => rateOf(h, 30), (hs) => monthlyRates(data(), factsFor(hs), today())));
+  });
 }
 
 // A link is brought up to date only while it is still published: a 404 means another device took it down.
@@ -2108,9 +3188,35 @@ function eraseData() {
   paintSettings();
 }
 
+// Typing the passphrase, or a word when there is none, arms the button.
+function guardedConfirm(label, run) {
+  const passphrase = secret(PASS_KEY);
+  const word = t("confirmWord");
+  const matches = () => (passphrase ? input.value === passphrase : input.value.trim().toLowerCase() === word);
+  const [go, cancel] = confirmButtons(label, run, paintSettings);
+  go.disabled = true;
+  const prompt = passphrase ? t("typePassphrase") : t("typeWord", { word });
+  const input = el("input", {
+    type: passphrase ? "password" : "text",
+    class: "unit-input confirm-input",
+    // Password managers ignore "off" and could fill the passphrase in, skipping the point of typing it.
+    autocomplete: "new-password",
+    spellcheck: false,
+    oninput: () => {
+      go.disabled = !matches();
+    },
+    onkeydown: (e) => {
+      if (e.key === "Escape") cancel.click();
+      if (e.key === "Enter" && matches()) go.click();
+    },
+  });
+  queueMicrotask(() => input.focus());
+  return [el("label", { class: "confirm-label" }, [el("span", { class: "hint", textContent: prompt }), input]), go, cancel];
+}
+
 function paintDangerZone(signedIn) {
   const action = (key, label, confirmLabel, run) =>
-    ui.confirm === key ? confirmButtons(confirmLabel, run, paintSettings) : [textButton(label, () => setConfirm(key, paintSettings), { danger: true })];
+    ui.confirm === key ? guardedConfirm(confirmLabel, run) : [textButton(label, () => setConfirm(key, paintSettings), { danger: true })];
   $("#eraseActions").replaceChildren(...action("erase", t("eraseData"), t("eraseConfirm"), eraseData));
   $("#deleteAccountBlock").hidden = !signedIn;
   $("#deleteAccountActions").replaceChildren(...(signedIn ? action("deleteAccount", t("deleteAccount"), t("deleteAccountConfirm"), removeAccount) : []));

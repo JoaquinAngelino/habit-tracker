@@ -28,6 +28,12 @@ export function el(tag, props = {}, children = []) {
 
 export const mark = (text, tone) => el("span", { class: "mark", "data-tone": tone, textContent: text });
 
+// A change as "+3" or "−3", green when it is for the better; "±0" when there is none.
+export function signedMark(diff, { wrap = (v) => v, higherBetter = true, format = String } = {}) {
+  if (!diff) return mark("±0");
+  return mark(wrap(`${diff > 0 ? "+" : "−"}${format(Math.abs(diff))}`), diff > 0 === higherBetter ? "green" : "red");
+}
+
 export function icon(name) {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
@@ -155,7 +161,8 @@ function chartTable(caption, labels, series, format, summary) {
 
 // Lines over `labels` ({ short, long }), one point per label. The plot stretches with its box while points and text
 // stay HTML, so they keep their shape at any width. `tone` names a color token for each series.
-export function lineChart({ label, labels, series, format, min = 0, max, tableSummary }) {
+// `notes` mark events on the periods at their `i`, listed under the chart too.
+export function lineChart({ label, labels, series, format, min = 0, max, tableSummary, notes = [] }) {
   const n = labels.length;
   const top = max ?? Math.max(min + 1, ...series.flatMap((s) => s.values.filter((v) => v != null)));
   const x = (i) => ((i + 0.5) / n) * 100;
@@ -172,10 +179,13 @@ export function lineChart({ label, labels, series, format, min = 0, max, tableSu
     });
     plot.append(svg("path", { class: "chart-line", "data-tone": s.tone, d: path }));
   }
+  const flagged = [...new Set(notes.map((note) => note.i))];
+  const flags = flagged.map((i) => el("span", { class: "chart-note", style: `left:${x(i)}%` }));
   const cross = el("span", { class: "chart-cross", hidden: true });
   const tip = el("div", { class: "chart-tip", hidden: true, role: "status" });
   const box = el("div", { class: "chart-box", tabIndex: 0, role: "img", "aria-label": label }, [
     plot,
+    ...flags,
     ...dots,
     el("span", { class: "chart-y chart-y-top", textContent: format(top) }),
     el("span", { class: "chart-y chart-y-bottom", textContent: format(min) }),
@@ -195,6 +205,7 @@ export function lineChart({ label, labels, series, format, min = 0, max, tableSu
         el("strong", { textContent: s.values[at] == null ? "–" : format(s.values[at]) }),
         el("span", { textContent: ` ${s.name}` }),
       ])),
+      ...notes.filter((note) => note.i === at).map((note) => el("p", { class: "chart-tip-note", textContent: note.text })),
     );
   };
   const hide = () => {
@@ -222,6 +233,7 @@ export function lineChart({ label, labels, series, format, min = 0, max, tableSu
     legend,
     box,
     el("div", { class: "chart-ticks", "aria-hidden": "true", style: `grid-template-columns:repeat(${n}, minmax(0, 1fr))` }, labels.map((l) => el("span", { textContent: l.short }))),
+    notes.length ? el("ul", { class: "chart-notes" }, notes.map((note) => el("li", { textContent: note.text }))) : null,
     chartTable(label, labels, series, format, tableSummary),
   ]);
 }

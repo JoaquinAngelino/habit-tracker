@@ -1,4 +1,4 @@
-import { addDays, addMonths, daysBetween, dayNumber, earlier, later, mean, isAmount, periodsOf, countsTowardRate, lastDay, lifeStart, habitAt, PERIODS, MIN_DATE } from "./lib.js";
+import { addDays, addMonths, daysBetween, dayNumber, earlier, later, mean, isAmount, isTracked, periodsOf, countsTowardRate, lastDay, lifeStart, habitAt, PERIODS, MIN_DATE, sessionValue, sessionItems, measureOf, validRatio } from "./lib.js";
 
 export const UNITS = ["day", "week", "month", "year", "custom"];
 const COMPARES = ["previous", "lastYear", "average", "best"];
@@ -70,12 +70,21 @@ export function habitFacts(data, habit, today) {
     periodDue: new Uint8Array(n),
     periodDone: new Uint8Array(n),
     values: new Float64Array(n),
+    sessions: new Uint16Array(n),
     cumDue: new Int32Array(n + 1),
     cumDone: new Int32Array(n + 1),
   };
   for (const [date, day] of Object.entries(data.log)) {
     const v = Number(day[habit.id]);
     if (v > 0 && Number.isFinite(v) && date >= start && date <= end) fact.values[daysBetween(start, date)] = v;
+  }
+  // Tracked sessions count by what they measured, not by how many there were.
+  for (const [date, day] of Object.entries(data.sessions ?? {})) {
+    const list = day[habit.id];
+    if (!list?.length || date < start || date > end || !isTracked(habitAt(habit, date))) continue;
+    const i = daysBetween(start, date);
+    fact.values[i] = list.reduce((a, b) => a + sessionValue(b), 0);
+    fact.sessions[i] = list.length;
   }
   for (const x of periodsOf(data, habit, start, end)) {
     const counts = countsTowardRate(x, today);
@@ -114,7 +123,7 @@ const spanOf = (fact, from, to) => span(fact, dayNumber(from), dayNumber(to));
 // Runs count days only and restart where the habit's type changed.
 function habitFigures(fact, from, to) {
   const { first, last } = spanOf(fact, from, to);
-  const row = { habit: fact.habit, rule: habitAt(fact.habit, earlier(to, fact.end)), due: 0, done: 0, total: 0, dueTotal: 0, bestDay: 0, dailyDue: 0, slips: 0, clean: 0, longest: 0, longestClean: 0, daysLogged: 0 };
+  const row = { habit: fact.habit, rule: habitAt(fact.habit, earlier(to, fact.end)), due: 0, done: 0, total: 0, dueTotal: 0, bestDay: 0, dailyDue: 0, slips: 0, clean: 0, longest: 0, longestClean: 0, daysLogged: 0, sessions: 0, measured: 0 };
   let count = 0;
   let clean = 0;
   let run = -1;
@@ -126,6 +135,10 @@ function habitFigures(fact, from, to) {
       row.daysLogged++;
       row.total += v;
       row.bestDay = Math.max(row.bestDay, v);
+    }
+    if (fact.sessions[i]) {
+      row.sessions += fact.sessions[i];
+      row.measured += v;
     }
     row.due += fact.periodDue[i];
     row.done += fact.periodDone[i];
@@ -147,6 +160,7 @@ function habitFigures(fact, from, to) {
   }
   row.rate = row.due ? row.done / row.due : null;
   row.average = row.dailyDue ? row.dueTotal / row.dailyDue : null;
+  row.perSession = row.sessions ? row.measured / row.sessions : null;
   return { row, first, last };
 }
 
@@ -245,7 +259,7 @@ export function averageMeasure(measures) {
   for (const m of measures) for (const r of m.rows) ids.set(r.habit.id, [...(ids.get(r.habit.id) ?? []), r]);
   out.rows = [...ids.values()].map((rows) => {
     const row = { habit: rows[0].habit, rule: rows[0].rule };
-    for (const key of ["due", "done", "total", "slips", "clean", "longest", "longestClean", "rate", "average", "bestDay", "daysLogged"]) row[key] = meanOf(rows.map((r) => r[key]));
+    for (const key of ["due", "done", "total", "slips", "clean", "longest", "longestClean", "rate", "average", "bestDay", "daysLogged", "sessions", "measured", "perSession"]) row[key] = meanOf(rows.map((r) => r[key]));
     return row;
   });
   return out;
@@ -265,9 +279,9 @@ export function pastRanges(unit, facts, before) {
   return out;
 }
 
-function rateOver(facts, r) {
-  const fromN = dayNumber(r.from);
-  const toN = dayNumber(r.to);
+function totalsOver(facts, from, to) {
+  const fromN = dayNumber(later(from, MIN_DATE));
+  const toN = dayNumber(to);
   let due = 0;
   let done = 0;
   for (const f of facts) {
@@ -275,8 +289,14 @@ function rateOver(facts, r) {
     due += s.due;
     done += s.done;
   }
-  return due ? done / due : null;
+  return { due, done };
 }
+
+const rateOf = ({ due, done }) => (due ? done / due : null);
+const rateOver = (facts, r) => rateOf(totalsOver(facts, r.from, r.to));
+
+// A range's rate alone, from the running totals, for callers that need nothing else `measure` gives.
+export const rateIn = (facts, range) => rateOf(totalsOver(facts, range.from, range.cut));
 
 // The past period with the best rate, the latest on a tie, cut like `range` unless `full`.
 export function bestRange(data, facts, unit, range, { full = false } = {}) {
@@ -327,8 +347,26 @@ export function habitExtremes(fact, unit, before) {
   return best ? { best, worst } : null;
 }
 
-// Each amount habit's total in a measure.
-export const amountTotals = (m) => m.rows.filter((r) => isAmount(r.rule) && r.total).map((r) => ({ habit: r.habit, rule: r.rule, total: r.total }));
+// Each amount habit's total in a measure, and each tracked one's.
+export const amountTotals = (m) =>
+  m.rows.filter((r) => (isAmount(r.rule) && r.total) || (isTracked(r.rule) && r.measured)).map((r) => ({ habit: r.habit, rule: r.rule, total: isAmount(r.rule) ? r.total : r.measured }));
+
+// Each day's habits done and due across all of them, by the rules rates use, from `from` to `to`. A week or month
+// counts on the day it was met, or its last day.
+export function dailyScores(facts, from, to) {
+  const len = Math.max(0, daysBetween(from, to) + 1);
+  const due = new Int16Array(len);
+  const done = new Int16Array(len);
+  for (const fact of facts) {
+    const { first, last } = spanOf(fact, from, to);
+    const offset = daysBetween(from, fact.start);
+    for (let i = first; i <= last; i++) {
+      due[i + offset] += fact.due[i] + fact.periodDue[i];
+      done[i + offset] += (fact.due[i] && fact.done[i] ? 1 : 0) + fact.periodDone[i];
+    }
+  }
+  return { due, done };
+}
 
 // Values logged on a habit's due days, grouped into `bins` equal steps from 0 to the largest.
 export function distribution(fact, from, to, bins = 6) {
@@ -355,13 +393,110 @@ function csvCell(value) {
 
 // With `global` off, the figures that belong to no habit group are left blank.
 export function metricsCsv(measures, nameOf, label = () => "", { global = true } = {}) {
-  const head = ["period", "from", "to", "habit", "due", "done", "rate", "total", "average", "best_day", "slips", "clean_days", "longest_run", "longest_clean_run", "checkins", "perfect_days", "active_days", "mood", "energy", "tasks_done", "tasks_on_time", "tasks_overdue"];
+  const head = ["period", "from", "to", "habit", "due", "done", "rate", "total", "average", "best_day", "slips", "clean_days", "longest_run", "longest_clean_run", "checkins", "perfect_days", "active_days", "mood", "energy", "tasks_done", "tasks_on_time", "tasks_overdue", "sessions", "per_session"];
   const lines = [head];
   for (const m of measures) {
     const at = [label(m), m.from, m.cut];
-    const shared = global ? [m.mood, m.energy, m.tasksDone, m.onTime, m.overdue] : [];
-    lines.push([...at, "", m.due, m.done, m.rate, "", "", "", m.slips, m.clean, m.longest?.count ?? 0, m.longestClean?.count ?? 0, m.checkins, m.perfectDays, m.activeDays, ...shared]);
-    for (const r of m.rows) lines.push([...at, nameOf(r.habit), r.due, r.done, r.rate, r.total, r.average, r.bestDay, r.slips, r.clean, r.longest, r.longestClean, r.daysLogged]);
+    const shared = global ? [m.mood, m.energy, m.tasksDone, m.onTime, m.overdue] : ["", "", "", "", ""];
+    lines.push([...at, "", m.due, m.done, m.rate, "", "", "", m.slips, m.clean, m.longest?.count ?? 0, m.longestClean?.count ?? 0, m.checkins, m.perfectDays, m.activeDays, ...shared, "", ""]);
+    // Later columns go at the end, so files read by position keep working.
+    for (const r of m.rows) lines.push([...at, nameOf(r.habit), r.due, r.done, r.rate, r.total, r.average, r.bestDay, r.slips, r.clean, r.longest, r.longestClean, r.daysLogged, "", "", "", "", "", "", "", r.sessions || "", r.perSession]);
   }
   return lines.map((cells) => cells.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+
+// The rate of each of the last `count` months, this one so far, and this month set against the last one cut on
+// the same day of the month.
+export function monthlyRates(data, facts, today, count = 6) {
+  const range = rangeFor("month", today);
+  const months = rangesWithData(facts, trendRanges("month", range, count), { keepLast: true }).map((r) => ({ month: r.from.slice(0, 7), rate: rateIn(facts, r) }));
+  const [last] = rangesWithData(facts, comparisonRanges("month", range, "previous"));
+  return { months, now: months.at(-1)?.rate ?? null, before: last ? rateIn(facts, last) : null };
+}
+
+// Where a running period's rate ends if the rest of it goes like the last `recent` days: what is still to come is
+// guessed from how much fell due per day so far.
+export function forecast(data, facts, range, today, recent = 14) {
+  if (range.to <= today || range.from > today) return null;
+  const now = totalsOver(facts, range.from, today);
+  const elapsed = daysBetween(range.from, today) + 1;
+  const left = daysBetween(today, range.to);
+  const pace = rateOf(totalsOver(facts, addDays(today, -(recent - 1)), today)) ?? rateOf(now);
+  if (!now.due || pace == null) return null;
+  const toCome = (now.due / elapsed) * left;
+  return { now: rateOf(now), pace, rate: (now.done + pace * toCome) / (now.due + toCome) };
+}
+
+// A goal set on a rate rather than a count: reach `target` in each week or month ("rate"), or end it above the last
+// one ("beat"). Judged on the running period, with the last few whole ones for a record.
+export function periodGoal(data, facts, goal, today, history = 4) {
+  const range = rangeFor(goal.unit, today);
+  const rate = rateIn(facts, range);
+  const [same] = comparisonRanges(goal.unit, range, "previous");
+  const whole = trendRanges(goal.unit, range, history + 2).slice(0, -1).map((r) => rateIn(facts, r));
+  const beat = goal.kind === "beat";
+  const bar = beat ? whole.at(-1) : goal.target;
+  // A perfect period can only be matched, so matching it counts as beating it.
+  const reaches = (value, mark) => (beat ? value > mark || (value === 1 && mark === 1) : value >= mark);
+  const projected = forecast(data, facts, range, today)?.rate ?? rate;
+  const past = whole.slice(1).map((r, i) => (r == null || (beat && whole[i] == null) ? null : reaches(r, beat ? whole[i] : goal.target))).filter((x) => x != null);
+  let status = "empty";
+  if (rate != null) status = bar == null ? "noBar" : reaches(projected, bar) ? "ahead" : "behind";
+  return { range, rate, sameDaysBefore: rateIn(facts, same), bar, projected, status, met: past.filter(Boolean).length, of: past.length };
+}
+
+// What a habit's sessions are measured by: the main amount, its other measures, and one worked out from two of them.
+export function measureDefs(habit) {
+  const list = [{ id: "main", better: "higher" }, ...(habit.measures ?? [])];
+  const r = validRatio(habit);
+  if (r) list.push({ id: "ratio", of: r.of, per: r.per, better: r.better ?? "higher" });
+  return list;
+}
+
+// Every session from `from` to `to` on days the habit tracked them, oldest first.
+export function sessionsIn(data, habit, from, to) {
+  const out = [];
+  for (const [date, day] of Object.entries(data.sessions ?? {})) {
+    if (date < from || date > to || !day[habit.id] || !isTracked(habitAt(habit, date))) continue;
+    for (const item of sessionItems(data, habit.id, date)) out.push({ date, item });
+  }
+  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+// Each measure over `list`: the sessions that hold it, the average per session and the best one. A ratio averages
+// as one total over the other, so a long session weighs more than a short one.
+export function measureStats(habit, list) {
+  const out = {};
+  for (const def of measureDefs(habit)) {
+    let count = 0;
+    let sum = 0;
+    let per = 0;
+    let best = null;
+    for (const { date, item } of list) {
+      let v;
+      if (def.id === "ratio") {
+        const a = measureOf(item, def.of);
+        const b = measureOf(item, def.per);
+        if (!(a > 0) || !(b > 0)) continue;
+        sum += a;
+        per += b;
+        v = a / b;
+      } else {
+        v = measureOf(item, def.id);
+        if (v == null) continue;
+        sum += v;
+      }
+      count++;
+      if (!best || (def.better === "lower" ? v < best.value : v > best.value)) best = { value: v, date };
+    }
+    out[def.id] = { count, average: count ? sum / (def.id === "ratio" ? per : count) : null, best };
+  }
+  return out;
+}
+
+// How `now` moved from `before`, as a share of `before`; positive means better.
+export function improvement(def, now, before) {
+  if (now == null || !before) return null;
+  const change = (now - before) / before;
+  return def.better === "lower" ? -change : change;
 }

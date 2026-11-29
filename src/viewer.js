@@ -1,4 +1,4 @@
-import { $, el, mark, lane, heatmap, heatmapLegend } from "./ui.js";
+import { $, el, mark, signedMark, lane, heatmap, heatmapLegend, lineChart } from "./ui.js";
 import { t, startLanguage, applyTranslations, streakText, LANG_KEY } from "./i18n.js";
 import { openWithKey } from "./crypto.js";
 import { readShare } from "./server.js";
@@ -9,6 +9,41 @@ const lang = startLanguage(read(local, LANG_KEY));
 applyTranslations();
 
 const percent = (r) => (r == null ? "–" : new Intl.NumberFormat(lang, { style: "percent" }).format(r));
+
+const monthName = (month, opts) => new Intl.DateTimeFormat(lang, opts).format(new Date(+month.slice(0, 4), +month.slice(5, 7) - 1, 1));
+
+// This month so far against the last one at the same day, sent from version 2 on.
+function monthMarks(m) {
+  if (!m) return [];
+  const format = (v) => new Intl.NumberFormat(lang).format(v);
+  return [
+    mark(t("monthSoFar", { rate: percent(m.now) })),
+    m.now != null && m.before != null ? signedMark(Math.round((m.now - m.before) * 100), { wrap: (value) => t("vsLastMonth", { value: t("pts", { value }) }), format }) : null,
+  ];
+}
+
+function monthsChart(name, m) {
+  if (!m?.months || m.months.length < 2) return null;
+  const label = t("sharedMonths", { name });
+  return lineChart({
+    label,
+    labels: m.months.map((x) => ({ short: monthName(x.month, { month: "short" }), long: monthName(x.month, { month: "long", year: "numeric" }) })),
+    series: [{ name: t("kpi_rate"), tone: "green", values: m.months.map((x) => x.rate) }],
+    format: percent,
+    min: 0,
+    max: 1,
+    tableSummary: t("showTable"),
+  });
+}
+
+function overallRow(shared) {
+  if (!shared.overall?.months?.length || shared.habits.length < 2) return null;
+  return el("article", { class: "item" }, [
+    el("p", { class: "item-title", textContent: t("allHabits") }),
+    el("p", { class: "item-marks" }, monthMarks(shared.overall)),
+    monthsChart(t("allHabits"), shared.overall),
+  ]);
+}
 
 function row(habit) {
   const s = habit.streak;
@@ -21,9 +56,11 @@ function row(habit) {
           mark(streakText(habit.avoid, s), s.current ? "green" : null),
           mark(t("best", { units: t(s.unit, { count: s.best }) })),
           mark(`${t("last30")}: ${percent(habit.rate)}`),
+          ...monthMarks(habit.months),
         ]),
       ]),
     ]),
+    monthsChart(habit.name.trim() || t("untitled"), habit.months),
     heatmap(habit.cells.map((level) => ({ level })), { label: t("heatmapLabel", { name: habit.name.trim() || t("untitled") }) }),
   ]);
 }
@@ -46,7 +83,7 @@ async function sharedLane(link) {
     const [y, m, d] = shared.updated.split("-").map(Number);
     const date = new Intl.DateTimeFormat(lang, { month: "long", day: "numeric" }).format(new Date(y, m - 1, d));
     const legend = heatmapLegend({ less: t("legendLess"), more: t("legendMore"), slip: t("legendSlip"), off: t("legendOff") });
-    return lane("green", shared.name || t("sharedTitle"), { count: t("sharedUpdated", { date }), tools: [legend, ...tools], rows: shared.habits.map(row) });
+    return lane("green", shared.name || t("sharedTitle"), { count: t("sharedUpdated", { date }), tools: [legend, ...tools], rows: [overallRow(shared), ...shared.habits.map(row)].filter(Boolean) });
   } catch {
     return lane("muted", t("sharedTitle"), { tools: [remove], rows: [], empty: t("sharedGone") });
   }

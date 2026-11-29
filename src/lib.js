@@ -15,7 +15,7 @@ export const weekStart = (iso) => addDays(iso, -weekday(iso));
 export const later = (a, b) => (a > b ? a : b);
 export const earlier = (a, b) => (a < b ? a : b);
 export const mean = (values) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : null);
-const isIsoDate = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+export const isIsoDate = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 // The same day of a later month, or that month's last day when it is shorter.
 export function addMonths(iso, n) {
@@ -30,7 +30,7 @@ export function localIso(d = new Date()) {
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
-export const emptyData = () => ({ v: 1, habits: [], log: {}, skips: {}, notes: {}, days: {}, breaks: [], goals: [], tasks: [] });
+export const emptyData = () => ({ v: 1, habits: [], log: {}, skips: {}, notes: {}, sessions: {}, days: {}, breaks: [], goals: [], tasks: [], tags: [] });
 
 const textOr = (fallback) => (v) => (typeof v === "string" ? v : fallback);
 const dateOr = (fallback) => (v) => (isIsoDate(v) ? v : fallback);
@@ -45,6 +45,7 @@ function repair(item, rules) {
   return out;
 }
 
+const isTextList = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
 const optional = (valid) => (v) => (valid(v) ? v : undefined);
 const optionalText = optional((v) => typeof v === "string");
 
@@ -55,6 +56,9 @@ function repairHabit(habit, log) {
     start: (v) => (isIsoDate(v) ? v : firstLogged() ?? localIso()),
     unit: optionalText,
     group: optionalText,
+    groups: (v) => (isTextList(v) ? v : undefined),
+    measures: repairMeasures,
+    ratio: repairRatio,
     time: optionalText,
     days: optional(Array.isArray),
     everyFrom: optional(isIsoDate),
@@ -69,6 +73,48 @@ function repairSteps(steps) {
 
 const repairTask = (task) => repair(task, { title: textOr(""), due: (v) => (v === undefined ? v : dateOr("")(v)), steps: repairSteps });
 
+const isMeasure = (n) => Number.isFinite(n) && n >= 0;
+
+// Fields a newer version adds to a session are kept; measures are checked where they are read.
+function validSession(s) {
+  if (typeof s === "number") return Number.isFinite(s) && s > 0 ? s : null;
+  if (!s || typeof s !== "object" || !(Number.isFinite(s.v) && s.v > 0)) return null;
+  return s.m && typeof s.m === "object" && !Array.isArray(s.m) ? s : { ...s, m: {} };
+}
+
+const validSessions = (v) => (Array.isArray(v) ? v.map(validSession).filter((s) => s != null) : []);
+
+const BETTER = ["higher", "lower"];
+const isMeasureDef = (x) => typeof x?.id === "string" && x.id && x.id !== "main" && x.id !== "ratio";
+
+function repairMeasures(list) {
+  if (!Array.isArray(list)) return undefined;
+  const out = list.filter(isMeasureDef).map((x) => repair(x, { name: textOr(""), unit: textOr(""), better: (v) => (BETTER.includes(v) ? v : "higher") }));
+  return out.length === list.length && out.every((x, i) => x === list[i]) ? list : out;
+}
+
+// The habit's worked-out figure, if both measures it divides still exist.
+export function validRatio(habit) {
+  const r = habit.ratio;
+  const ids = new Set(["main", ...(habit.measures ?? []).map((m) => m.id)]);
+  return r && r.of !== r.per && ids.has(r.of) && ids.has(r.per) ? r : undefined;
+}
+
+const repairRatio = (r) => (r && typeof r.of === "string" && typeof r.per === "string" && r.of !== r.per ? repair(r, { better: (v) => (BETTER.includes(v) ? v : "higher") }) : undefined);
+function cleanDay(day) {
+  const out = { ...day };
+  if (out.tags !== undefined && !isTextList(out.tags)) delete out.tags;
+  if (out.event !== undefined && typeof out.event !== "string") delete out.event;
+  return Object.keys(out).length === Object.keys(day).length ? day : out;
+}
+
+// A habit's groups: the one Today lists it under first, then the others it also counts in.
+export function groupsOf(habit) {
+  const first = (habit.group ?? "").trim();
+  const rest = (habit.groups ?? []).map((g) => g.trim()).filter((g) => g && g !== first);
+  return first ? [first, ...new Set(rest)] : [...new Set(rest)];
+}
+
 // Unknown fields and habit types are kept, so an older version never drops what a newer one saved.
 export function normalize(data) {
   if (!data || typeof data !== "object") return emptyData();
@@ -77,6 +123,13 @@ export function normalize(data) {
   const map = (value) => (isMap(value) ? value : {});
   const dayMap = (value) => Object.fromEntries(Object.entries(map(value)).filter(([, day]) => isMap(day)));
   const log = dayMap(data.log);
+  // Older versions erase or delete a habit without knowing sessions, which would leave them behind.
+  const ids = new Set(list(data.habits).map((h) => h?.id));
+  const sessions = Object.fromEntries(
+    Object.entries(dayMap(data.sessions))
+      .map(([date, day]) => [date, Object.fromEntries(Object.entries(day).filter(([id]) => ids.has(id)).map(([id, v]) => [id, validSessions(v)]).filter(([, v]) => v.length))])
+      .filter(([, day]) => Object.keys(day).length),
+  );
   return {
     ...data,
     v: 1,
@@ -84,10 +137,12 @@ export function normalize(data) {
     goals: list(data.goals).filter((g) => g?.id && g.habitId),
     tasks: list(data.tasks).filter((x) => x?.id).map(repairTask),
     breaks: list(data.breaks).filter((b) => b?.id && b.from && b.to),
+    tags: list(data.tags).filter((x) => x?.id).map((x) => repair(x, { name: textOr("") })),
     log,
     skips: dayMap(data.skips),
     notes: dayMap(data.notes),
-    days: dayMap(data.days),
+    sessions,
+    days: Object.fromEntries(Object.entries(dayMap(data.days)).map(([date, day]) => [date, cleanDay(day)])),
   };
 }
 
@@ -110,7 +165,16 @@ export const MIN_DATE = "1970-01-01";
 export const lifeStart = (habit) => later(habit.start, MIN_DATE);
 
 // The fields that decide whether a day is due and done.
-const ruleOf = (habit) => ({ type: habit.type, target: habit.target ?? 1, days: habit.days ?? [], every: habit.every ?? 0, everyFrom: everyFrom(habit) });
+const ruleOf = (habit) => ({
+  type: habit.type,
+  target: habit.target ?? 1,
+  days: habit.days ?? [],
+  every: habit.every ?? 0,
+  everyFrom: everyFrom(habit),
+  track: habit.track ?? "",
+  minimum: habit.minimum ?? 0,
+  combine: habit.combine ?? "add",
+});
 
 // Eras come from synced or imported files, so only well-formed rule fields are taken from them.
 function cleanEra(era) {
@@ -121,6 +185,10 @@ function cleanEra(era) {
   if (Array.isArray(era.days)) out.days = era.days.filter((d) => Number.isInteger(d) && d >= 0 && d < 7);
   if (Number.isFinite(era.every) && era.every >= 0) out.every = era.every;
   if (isIsoDate(era.everyFrom)) out.everyFrom = era.everyFrom;
+  // Eras saved before tracking existed were untracked, whatever the habit tracks now.
+  out.track = typeof era.track === "string" ? era.track : "";
+  out.minimum = Number.isFinite(era.minimum) && era.minimum >= 0 ? era.minimum : 0;
+  out.combine = typeof era.combine === "string" ? era.combine : "add";
   return out;
 }
 
@@ -248,33 +316,92 @@ export const PERIODS = {
 
 const periodOf = (habit) => (habit.type === "weekly" ? "week" : habit.type === "monthly" ? "month" : "day");
 
-// Times logged in the week or month that holds `date`; a day can count more than once.
-export function periodCount(data, habit, date) {
+// Weekly, monthly and plain daily habits can record how long or how much each session was.
+export const canTrack = (habit) => periodOf(habit) !== "day" || habit.type === "check";
+export const isTracked = (habit) => canTrack(habit) && (habit.track === "time" || habit.track === "amount");
+
+// A session is its main amount, or `{ v, m }` when it also holds the habit's other measures by their id.
+export const sessionValue = (s) => (typeof s === "number" ? s : s.v);
+// A measure a session holds, if it is a usable number.
+export const measureOf = (item, id) => {
+  const v = id === "main" ? item.v : item.m && Object.hasOwn(item.m, id) ? item.m[id] : undefined;
+  return isMeasure(v) ? v : undefined;
+};
+export const sessionItems = (data, id, date) => (data.sessions?.[date]?.[id] ?? []).map((s) => (typeof s === "number" ? { v: s, m: {} } : s));
+export const sessionsOn = (data, id, date) => (data.sessions?.[date]?.[id] ?? []).map(sessionValue);
+
+// The day's sessions either add up to one or count each on its own; only those reaching the minimum count.
+export function countSessions(rule, values) {
+  const counted = rule.combine === "separate" ? values : [values.reduce((a, b) => a + b, 0)];
+  return counted.filter((v) => v >= (rule.minimum || 0)).length;
+}
+
+// Times an older version added by hand on a day with sessions: the log never holds more than one per session.
+export const handAdded = (data, id, date) => Math.max(0, entry(data, id, date) - sessionsOn(data, id, date).length);
+
+// Times on `date` that count toward the target.
+export function timesOn(data, rule, date) {
+  const list = sessionsOn(data, rule.id, date);
+  if (!isTracked(rule) || !list.length) return entry(data, rule.id, date);
+  return countSessions(rule, list) + handAdded(data, rule.id, date);
+}
+
+// The log entries to rewrite after a tracked habit's minimum or same-day rule changed, keeping hand-added times.
+export function recountOps(data, before, after) {
+  const ops = [];
+  for (const [date, day] of Object.entries(data.sessions ?? {})) {
+    if (!day[after.id]) continue;
+    const was = habitAt(before, date);
+    const now = habitAt(after, date);
+    if (!isTracked(was) || !isTracked(now)) continue;
+    const v = countSessions(now, sessionsOn(data, after.id, date)) + handAdded(data, after.id, date);
+    if (v !== entry(data, after.id, date)) ops.push({ t: "log", date, id: after.id, v });
+  }
+  return ops;
+}
+
+// The target from `start` (a period's first day, or the habit's first if later) to `full`, shrunk by the days on
+// break, rounded up; 0 when all of them are.
+function targetIn(data, rule, start, full) {
+  const target = rule.target || 1;
+  if (!data.breaks?.length) return target;
+  const length = daysBetween(start, full) + 1;
+  let free = 0;
+  for (let d = start; d <= full; d = addDays(d, 1)) if (!onBreak(data, rule, d)) free++;
+  return free === length ? target : Math.ceil((target * free) / length);
+}
+
+function periodSpan(habit, date) {
   const p = PERIODS[periodOf(habit)];
   const start = p.start(date);
-  const end = p.next(start);
+  return { start, full: addDays(p.next(start), -1), first: later(start, lifeStart(habit)) };
+}
+
+// Times counted so far in the week or month that holds `date`, judged like the period, by its last day's rules.
+export function periodCount(data, habit, date) {
+  const { start, full } = periodSpan(habit, date);
+  const rule = habitAt(habit, full);
   let n = 0;
-  for (let d = start; d < end; d = addDays(d, 1)) n += entry(data, habit.id, d);
+  for (let d = start; d <= full; d = addDays(d, 1)) n += timesOn(data, rule, d);
   return n;
 }
 
+// The period's target after breaks; a period wholly on break keeps its usual one, met only as a bonus.
+export const periodTarget = (data, habit, date) => {
+  const { first, full } = periodSpan(habit, date);
+  const rule = habitAt(habit, full);
+  return targetIn(data, rule, first, full) || rule.target || 1;
+};
+
 // Whether a period from `start` to `end` met `rule`, and the day it did.
-function tally(data, rule, start, end) {
-  if (periodOf(rule) === "day") return { met: isDone(rule, entry(data, rule.id, start)), on: start };
+function tally(data, rule, start, end, target) {
+  if (periodOf(rule) === "day") return { met: isDone(rule, isTracked(rule) ? timesOn(data, rule, start) : entry(data, rule.id, start)), on: start };
   let sum = 0;
   for (let d = start; d <= end; d = addDays(d, 1)) {
-    sum += entry(data, rule.id, d);
-    if (sum >= (rule.target || 1)) return { met: true, on: d };
+    sum += timesOn(data, rule, d);
+    if (sum >= target) return { met: true, on: d };
   }
   return { met: false, on: end };
-}
-
-// A week or month is off when a break touches it.
-function periodOff(data, rule, start, end) {
-  if (periodOf(rule) === "day") return offOn(data, rule, start);
-  if (!data.breaks?.length) return false;
-  for (let d = start; d <= end; d = addDays(d, 1)) if (onBreak(data, rule, d)) return true;
-  return false;
 }
 
 // Spans of days under one habit type, oldest first; the last one has no end.
@@ -310,12 +437,14 @@ export function periodsOf(data, habit, from, to) {
       const cut = next && full >= next.from;
       const end = cut ? addDays(next.from, -1) : full;
       const rule = habitAt(habit, end);
-      const { met, on } = tally(data, rule, d, end);
+      const target = unit === "day" ? 1 : targetIn(data, rule, later(d, r.from), full);
+      const { met, on } = tally(data, rule, d, end, target || rule.target || 1);
       if (cut) {
         if (met) out.push({ start: d, end, unit, rule, run, met, off: false, on: earlier(on, to) });
         break;
       }
-      out.push({ start: d, end, unit, rule, run, met, on: earlier(on, to), off: (!met || rule.type === "avoid") && periodOff(data, rule, d, end) });
+      const off = unit === "day" ? offOn(data, rule, d) : !target;
+      out.push({ start: d, end, unit, rule, run, met, target, on: earlier(on, to), off: (!met || rule.type === "avoid") && off });
     }
   });
   return out;
@@ -331,14 +460,17 @@ export function countsTowardRate(period, last) {
 // An unfinished current period does not break a streak yet; a slip on an avoid habit is final.
 const stillOpen = (period) => period.rule.type !== "avoid" && !period.met;
 
-export function streak(data, habit, today) {
+// `prior` is the best before the latest unbroken run began, which that run has to pass to set a record.
+export function streakRecord(data, habit, today) {
   const periods = periodsOf(data, habit, habit.start, today);
   const unit = periodOf(habit);
   let best = 0;
   let count = 0;
+  let prior = 0;
   periods.forEach((x, i) => {
     if (i && x.run !== periods[i - 1].run) count = 0;
-    if (x.off) return;
+    if (x.off || (i === periods.length - 1 && stillOpen(x))) return;
+    if (!x.met || !count) prior = best;
     count = x.met ? count + 1 : 0;
     if (x.unit === unit) best = Math.max(best, count);
   });
@@ -349,6 +481,11 @@ export function streak(data, habit, today) {
     if (periods[i].met) current++;
     else break;
   }
+  return { current, best, unit, prior };
+}
+
+export function streak(data, habit, today) {
+  const { current, best, unit } = streakRecord(data, habit, today);
   return { current, best, unit };
 }
 
@@ -370,10 +507,13 @@ export function level(data, habit, date, today) {
   if (date > today || date < habit.start) return null;
   habit = habitAt(habit, date);
   const v = entry(data, habit.id, date);
-  if (!v && offOn(data, habit, date)) return "off";
+  const logged = v || (isTracked(habit) && sessionsOn(data, habit.id, date).length);
+  if (!logged && offOn(data, habit, date)) return "off";
   if (habit.type === "avoid") return v ? -1 : 4;
   if (isAmount(habit)) return v > 0 ? Math.min(4, Math.ceil((v / (habit.target || 1)) * 4)) : 0;
-  return v > 0 ? 4 : 0;
+  // A session short of the minimum still shows, fainter.
+  if (isTracked(habit) && logged && !timesOn(data, habit, date)) return 2;
+  return logged ? 4 : 0;
 }
 
 // Levels of the last `weeks` weeks, Monday first, up to the end of this week; days still to come are null.
@@ -383,6 +523,16 @@ export function recentLevels(data, habit, today, weeks) {
 }
 
 export const isDatedGoal = (goal) => isIsoDate(goal.start) && isIsoDate(goal.deadline);
+export const GOAL_UNITS = ["week", "month"];
+export const ALL_HABITS = "*";
+// A rate to reach each week or month, or the last one to beat. Older versions skip these.
+export const isPeriodGoal = (goal) =>
+  GOAL_UNITS.includes(goal.unit) && (goal.kind === "beat" || (goal.kind === "rate" && goal.target > 0 && goal.target <= 1));
+
+const MAX_WAIT = 365 * 100;
+
+// Whether `date` was done by `rule`, a tracked habit counting its sessions.
+export const doneOn = (data, rule, date) => isDone(rule, isTracked(rule) ? timesOn(data, rule, date) : entry(data, rule.id, date));
 
 export function goalProgress(data, goal, habit, today) {
   const end = goal.deadline < today ? goal.deadline : today;
@@ -390,7 +540,7 @@ export function goalProgress(data, goal, habit, today) {
   for (let d = later(goal.start, habit.start); d <= end; d = addDays(d, 1)) {
     const v = entry(data, habit.id, d);
     const rule = habitAt(habit, d);
-    done += isAmount(rule) || periodOf(rule) !== "day" ? v : isDone(rule, v) ? 1 : 0;
+    done += periodOf(rule) !== "day" ? timesOn(data, rule, d) : isAmount(rule) ? v : doneOn(data, rule, d) ? 1 : 0;
   }
   const span = daysBetween(goal.start, goal.deadline) + 1;
   const elapsed = Math.min(span, Math.max(0, daysBetween(goal.start, today) + 1));
@@ -398,8 +548,12 @@ export function goalProgress(data, goal, habit, today) {
   const daysLeft = Math.max(0, daysBetween(today, goal.deadline) + 1);
   const remaining = Math.max(0, goal.target - done);
   const status = done >= goal.target ? "done" : today > goal.deadline ? "missed" : done >= expected ? "ahead" : "behind";
+  // The day the target falls at the pace kept since the goal began; none when that is past any date shown.
+  const pace = elapsed ? done / elapsed : 0;
+  const wait = pace > 0 ? Math.ceil(remaining / pace) : Infinity;
   return {
     done,
+    eta: (status === "ahead" || status === "behind") && wait <= MAX_WAIT ? addDays(today, wait) : null,
     pct: Math.min(1, done / goal.target),
     expectedPct: Math.min(1, expected / goal.target),
     diff: done - expected,
@@ -415,8 +569,8 @@ function upsert(list, item) {
   else list[i] = item;
 }
 
-// Each keeps one value per habit per day.
-const HABIT_DAY_MAPS = { log: "log", skip: "skips", note: "notes" };
+// Each keeps one value per habit per day; a session list is one value.
+const HABIT_DAY_MAPS = { log: "log", skip: "skips", note: "notes", session: "sessions" };
 
 // Next due date of a repeating task: the first one after both today and its due date. It is counted from
 // `anchor`, the first due date of the series, so a task due on the 31st comes back to the 31st after February.
@@ -473,13 +627,14 @@ const MAX_TIMER_MINUTES = 24 * 60;
 // To the nearest minute; a timer that ran at all counts for one, and one left running stops counting after a day.
 export const timerMinutes = (startMs, nowMs) => Math.min(MAX_TIMER_MINUTES, Math.max(1, Math.round((nowMs - startMs) / 60000)));
 
-const compactDay = (day) => Object.fromEntries(Object.entries(day).filter(([, v]) => v));
+const present = (v) => (Array.isArray(v) ? v.length > 0 : Boolean(v));
+const compactDay = (day) => Object.fromEntries(Object.entries(day).filter(([, v]) => present(v)));
 
 export function applyOp(data, op) {
   if (HABIT_DAY_MAPS[op.t]) {
     const days = (data[HABIT_DAY_MAPS[op.t]] ??= {});
     const day = (days[op.date] ??= {});
-    if (op.v) day[op.id] = op.v;
+    if (present(op.v)) day[op.id] = op.v;
     else delete day[op.id];
     if (!Object.keys(day).length) delete days[op.date];
   } else if (op.t === "day") {
@@ -492,6 +647,13 @@ export function applyOp(data, op) {
     upsert((data.breaks ??= []), op.break);
   } else if (op.t === "delBreak") {
     data.breaks = (data.breaks ?? []).filter((b) => b.id !== op.id);
+  } else if (op.t === "tag") {
+    upsert((data.tags ??= []), op.tag);
+  } else if (op.t === "delTag") {
+    data.tags = (data.tags ?? []).filter((x) => x.id !== op.id);
+    for (const [date, day] of Object.entries(data.days ?? {})) {
+      if (day.tags?.includes(op.id)) applyOp(data, { t: "day", date, patch: { tags: day.tags.filter((id) => id !== op.id) } });
+    }
   } else if (op.t === "share") {
     if (op.share) data.share = op.share;
     else delete data.share;
@@ -538,11 +700,11 @@ export function applyOp(data, op) {
 
 export const replay = (base, ops) => ops.reduce(applyOp, structuredClone(base));
 
-const LISTS = ["habits", "goals", "tasks", "breaks"];
+const LISTS = ["habits", "goals", "tasks", "breaks", "tags"];
 // Only these come from an imported file: a share key in it is someone else's.
 const IMPORTED = [...LISTS, ...Object.values(HABIT_DAY_MAPS), "days"];
 
-// `device` added into `base`: its habits, goals, tasks and breaks replace those with the same id, and its entries for a day win.
+// `device` added into `base`: its habits, goals, tasks, breaks and tags replace those with the same id, and its entries for a day win.
 export function merge(base, device) {
   const out = structuredClone(base);
   for (const kind of LISTS) {
@@ -580,7 +742,7 @@ function opKey(op) {
   if (op.t === "share") return "share";
   if (op.t === "step") return `step:${op.task}:${op.step.id}`;
   if (op.t === "day") return `day:${op.date}:${Object.keys(op.patch)}`;
-  const item = op.habit ?? op.goal ?? op.task ?? op.break;
+  const item = op.habit ?? op.goal ?? op.task ?? op.break ?? op.tag;
   return item ? `${op.t}:${item.id}` : null;
 }
 

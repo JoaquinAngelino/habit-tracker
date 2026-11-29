@@ -28,7 +28,7 @@ test("raising a target from today keeps past days done under the old target", ()
   const water = { ...daily, type: "amount", target: 8, unit: "glasses" };
   const data = dataWith(water, logOf("h", days("2026-11-01", "2026-11-23", 5)));
   const raised = withRules(water, { target: 10 }, TODAY, "today");
-  assert.deepEqual(raised.past, [{ until: "2026-11-23", type: "amount", target: 8, days: [], every: 0, everyFrom: "2026-11-01" }]);
+  assert.deepEqual(raised.past, [{ until: "2026-11-23", type: "amount", target: 8, days: [], every: 0, everyFrom: "2026-11-01", track: "", minimum: 0, combine: "add" }]);
   assert.equal(level(data, raised, "2026-11-20", TODAY), 3);
   data.log[TODAY] = { h: 5 };
   assert.equal(level(data, raised, TODAY, TODAY), 2);

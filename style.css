@@ -409,6 +409,12 @@ label.item-tape:focus-within { outline: 2px solid var(--ink); outline-offset: 2p
 
 .num-input { width: 72px; }
 .unit-input { width: 160px; }
+.measures { flex-basis: 100%; display: grid; gap: 8px; }
+.measure-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.session-field { display: grid; gap: 2px; }
+.perf-card .kpis { margin-top: 4px; }
+.confirm-label { display: grid; gap: 6px; flex-basis: 100%; }
+.confirm-input { width: min(100%, 280px); }
 
 .mark {
   display: inline-flex;
@@ -478,6 +484,20 @@ label.item-tape:focus-within { outline: 2px solid var(--ink); outline-offset: 2p
 
 .chip:hover { background: color-mix(in srgb, var(--hue, var(--muted)) 14%, var(--field)); }
 .chip .icon { width: 14px; height: 14px; color: var(--hue-text, var(--muted)); }
+.chip[aria-pressed="true"] { border-color: var(--hue-text, var(--ink)); background: color-mix(in srgb, var(--hue, var(--muted)) 22%, var(--field)); }
+.chip:disabled { opacity: 0.5; cursor: default; }
+.chip-small { height: 28px; padding: 0 var(--space-3); font-size: var(--text-sm); }
+/* Short of the minimum: logged, not counted. */
+.chip.is-short { border-style: dashed; color: var(--muted); }
+
+/* Progress tabs, Today sessions, Journal */
+.progress-tabs { display: flex; }
+.session-row { gap: var(--space-2); align-items: center; margin-top: var(--space-2); }
+.session-row .num-input { width: 6.5rem; }
+.journal-filters { flex-wrap: wrap; }
+.journal-filters input[type="search"] { flex: 1 1 12rem; }
+.journal-date { font-weight: 700; }
+.journal-note { margin: var(--space-1) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Goals */
 
@@ -623,17 +643,28 @@ label.item-tape:focus-within { outline: 2px solid var(--ink); outline-offset: 2p
 [data-tone="green"].chart-line { stroke: var(--green); }
 [data-tone="muted"].chart-line { stroke: var(--muted); }
 [data-tone="red"].chart-line { stroke: var(--red); }
+[data-tone="blue"].chart-line { stroke: var(--blue); }
+[data-tone="purple"].chart-line { stroke: var(--purple); }
+[data-tone="yellow"].chart-line { stroke: var(--yellow); }
 [data-tone="mood"].chart-line { stroke: var(--chart-mood); }
 [data-tone="energy"].chart-line { stroke: var(--chart-energy); }
 .chart-dot[data-tone="green"], .chart-key[data-tone="green"] { background: var(--green); }
 .chart-dot[data-tone="muted"], .chart-key[data-tone="muted"] { background: var(--muted); }
 .chart-dot[data-tone="red"], .chart-key[data-tone="red"] { background: var(--red); }
+.chart-dot[data-tone="blue"], .chart-key[data-tone="blue"] { background: var(--blue); }
+.chart-dot[data-tone="purple"], .chart-key[data-tone="purple"] { background: var(--purple); }
+.chart-dot[data-tone="yellow"], .chart-key[data-tone="yellow"] { background: var(--yellow); }
 .chart-dot[data-tone="mood"], .chart-key[data-tone="mood"] { background: var(--chart-mood); }
 .chart-dot[data-tone="energy"], .chart-key[data-tone="energy"] { background: var(--chart-energy); }
 .chart-key { display: inline-block; width: 14px; height: 2px; border-radius: 1px; vertical-align: middle; }
 .chart-y { position: absolute; left: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1; background: var(--panel); padding-right: var(--space-1); pointer-events: none; }
 .chart-y-top { top: 0; transform: translateY(-50%); }
 .chart-y-bottom { bottom: 0; transform: translateY(50%); }
+.chart-note { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1.5px dashed var(--blue-text, var(--muted)); pointer-events: none; }
+.chart-note::before { content: ""; position: absolute; top: -3px; left: -4px; width: 7px; height: 7px; border-radius: 50%; background: var(--blue-text, var(--muted)); }
+.chart-tip-note { font-size: var(--text-sm); color: var(--muted); margin-top: 2px; }
+.chart-notes { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--text-sm); color: var(--muted); }
+.chart-notes li::before { content: "┆ "; color: var(--blue-text, var(--muted)); }
 .chart-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--muted); pointer-events: none; }
 .chart-tip {
   position: absolute;
@@ -810,6 +841,8 @@ select {
 .btn-small { font-size: var(--text-sm); color: var(--muted); }
 .btn-small:hover { color: var(--ink); }
 .btn-danger { color: var(--red-text); }
+.btn-text:disabled { opacity: 0.4; cursor: default; text-decoration-color: transparent; }
+.check-in.is-folded .item-meta { align-items: center; }
 .btn-inline { display: inline; padding: 0; font: inherit; font-weight: 600; text-decoration-color: currentColor; }
 
 .icon-btn {
