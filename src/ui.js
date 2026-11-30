@@ -92,6 +92,51 @@ export function toast(text, { action, onAction } = {}) {
   later();
 }
 
+let dialogs = 0;
+
+// A popup asking to confirm a danger action. With `word`, its button works only once that is typed, ignoring case and outer spaces.
+export function confirmDialog({ title, body, prompt, word, confirmLabel, cancelLabel, onConfirm }) {
+  const norm = (s) => s.trim().toLocaleLowerCase();
+  const titleId = `dialog-title-${++dialogs}`;
+  const matches = () => !word || norm(input.value) === norm(word);
+  const go = el("button", { type: "submit", class: "btn btn-danger-solid", disabled: Boolean(word) }, [el("span", { textContent: confirmLabel })]);
+  const keep = el("button", { type: "button", class: "btn", onclick: () => dialog.close() }, [el("span", { textContent: cancelLabel })]);
+  const input = word
+    ? el("input", {
+      type: "text",
+      class: "unit-input confirm-input",
+      autocomplete: "off",
+      autocapitalize: "off",
+      oninput: () => {
+        go.disabled = !matches();
+      },
+    })
+    : null;
+  if (input) input.spellcheck = false;
+  const dialog = el("dialog", { class: "modal", "aria-labelledby": titleId, onclose: () => dialog.remove() }, [
+    el("form", {
+      onsubmit: (e) => {
+        e.preventDefault();
+        if (!matches()) return;
+        dialog.close();
+        onConfirm();
+      },
+    }, [
+      el("h2", { class: "modal-title", id: titleId, textContent: title }),
+      body ? el("p", { class: "hint", textContent: body }) : null,
+      input ? el("label", { class: "confirm-label" }, [el("span", { class: "hint", textContent: prompt }), input]) : null,
+      el("div", { class: "row modal-actions" }, [keep, go]),
+    ]),
+  ]);
+  // The form fills the dialog, so a click on the dialog itself landed on the backdrop.
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  (input ?? keep).focus();
+}
+
 export function heatmapLegend({ less, more, slip, off }) {
   const swatch = (level) => el("span", { class: "cell", "data-level": level });
   return el("div", { class: "heatmap-legend", "aria-hidden": "true" }, [

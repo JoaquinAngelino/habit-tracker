@@ -1,5 +1,5 @@
-import { $, el, icon, iconButton, mark, signedMark, lane, toast, heatmap as heatmapGrid, heatmapLegend, lineChart, columnChart } from "./ui.js";
-import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget } from "./lib.js";
+import { $, el, icon, iconButton, mark, signedMark, lane, toast, confirmDialog, heatmap as heatmapGrid, heatmapLegend, lineChart, columnChart } from "./ui.js";
+import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, loggedBefore, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget } from "./lib.js";
 import { weekdayPattern, correlations, moodLinks, sharedProgress, tagEffects, tagCounts, records, newRecords, weekSummary, eventsIn } from "./insights.js";
 import { UNITS, AVERAGE_OF, KPIS, GLOBAL_KPIS, LOWER_BETTER, RUN_KPIS, amountTotals, comparesFor, kpiValue, rangeFor, compare, habitFacts, measure, rangesWithData, trendRanges, yearEarlier, habitExtremes, distribution, pastRanges, metricsCsv, dailyScores, monthlyRates, forecast, periodGoal, comparisonRanges, measureDefs, sessionsIn, measureStats, improvement, rateIn } from "./metrics.js";
 import { toIcs } from "./ics.js";
@@ -22,6 +22,7 @@ const MODES = ["account", "none"];
 const VIEWS = ["today", "tasks", "progress", "habits", "settings"];
 const TIMER_KEY = "ht.timer";
 const PROGRESS_TAB_KEY = "ht.progressTab";
+const THEME_KEY = "ht.theme";
 const SUMMARY_KEY = "ht.summarySeen";
 const PROGRESS_TABS = ["overview", "byHabit", "performance", "journal"];
 const CHART_TONES = ["green", "blue", "purple", "yellow", "red"];
@@ -68,6 +69,14 @@ const ui = {
   // A rule change waiting for its scope, and the scope picked per habit today.
   rulePrompt: null,
   rulesPicked: {},
+  // Whether Compare shows its less used options.
+  compareMore: false,
+  // A new habit not added yet, whether adding it was tried without a name, and the view to go back to after.
+  draft: null,
+  draftError: false,
+  returnTo: null,
+  // Habits whose editor shows its more options.
+  moreOpen: {},
   progressTab: PROGRESS_TABS.includes(read(local, PROGRESS_TAB_KEY)) ? read(local, PROGRESS_TAB_KEY) : "overview",
   // Habits drawn on the shared chart; null picks the first few.
   chartHabits: null,
@@ -243,7 +252,10 @@ const firstHabitLink = () => [`${t("noHabits")} `, el("a", { href: "#habits", te
 function setLog(habit, date, value) {
   const v = value > 0 ? value : 0;
   const rule = habitAt(habit, date);
-  if (rule.type !== "avoid" && isDone(rule, v) && !isDone(rule, entry(data(), habit.id, date))) ui.popped = habit.id;
+  if (rule.type !== "avoid" && isDone(rule, v) && !isDone(rule, entry(data(), habit.id, date))) {
+    ui.popped = habit.id;
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) navigator.vibrate?.(10);
+  }
   const commit = () => store.commit({ t: "log", date, id: habit.id, v });
   if (v > entry(data(), habit.id, date)) toastRecord(commitWithRecords([habit], date, commit));
   else commit();
@@ -624,11 +636,12 @@ function todayRow(habit, day) {
   if (isAmount(rule) && unitOf(rule)) marks.push(mark(unitOf(rule)));
   const dayOff = isOff(d, habit, day);
   if (!value && dayOff) marks.push(mark(offMark(d, habit, day)));
-  if (isSkipped(d, habit.id, day)) marks.push(textButton(t("undoSkip"), () => setSkip(habit, day, false), { small: true }));
-  else if (canSchedule(rule) && !isDone(rule, value) && !dayOff) marks.push(textButton(t("skip"), () => setSkip(habit, day, true), { small: true }));
+  const links = [];
+  if (isSkipped(d, habit.id, day)) links.push(textButton(t("undoSkip"), () => setSkip(habit, day, false), { small: true }));
+  else if (canSchedule(rule) && !isDone(rule, value) && !dayOff) links.push(textButton(t("skip"), () => setSkip(habit, day, true), { small: true }));
 
   const noteInput = noteField(habit, day);
-  if (!noteInput) marks.push(textButton(t("addNote"), () => openNote(habit, day), { small: true }));
+  if (!noteInput) links.push(textButton(t("addNote"), () => openNote(habit, day), { small: true }));
 
   const actions = [];
   // Times logged without amounts, by an older version or before tracking began, stay countable by hand.
@@ -651,6 +664,7 @@ function todayRow(habit, day) {
       el("p", { class: "item-marks" }, marks),
       withSessions ? el("div", { class: "row session-row" }, sessionInput(habit, rule, day)) : null,
       noteInput,
+      links.length ? el("p", { class: "item-links" }, links) : null,
     ],
     side: actions.length ? el("div", { class: "item-actions" }, actions) : null,
   });
@@ -901,6 +915,7 @@ function dayLane(day) {
   });
   return lane("purple", t("dayLog"), {
     rows: [
+      checkInRow(day),
       el("article", { class: "item" }, [
         dayTags(day, current, set),
         text,
@@ -1039,7 +1054,7 @@ function weeklySummary() {
     ui.progressTab = "overview";
     write(local, PROGRESS_TAB_KEY, "overview");
     write(local, SUMMARY_KEY, week);
-    location.hash = "#progress";
+    location.hash = "#progress/overview";
   };
   const topTag = s.topTag && tagsOf().find((x) => x.id === s.topTag.id);
   return lane("blue", t("weekSummary"), {
@@ -1075,8 +1090,8 @@ function todayView() {
     render();
   };
   const own = () => {
+    startDraft("today");
     location.hash = "#habits";
-    addHabit();
   };
   const rows = due.filter((h) => !groupOf(h)).map((h) => todayRow(h, day));
   const empty = rows.length ? null : emptyToday(groups, started);
@@ -1088,7 +1103,7 @@ function todayView() {
         iconButton("left", t("prevDay"), () => go(addDays(day, -1))),
         iconButton("right", t("nextDay"), () => go(addDays(day, 1)), { disabled: day >= now }),
       ],
-      rows: activeHabits().length ? [checkInRow(day), ...rows, empty ? el("p", { class: "lane-empty", textContent: empty }) : null].filter(Boolean) : [startRow(own)],
+      rows: activeHabits().length ? [...rows, empty ? el("p", { class: "lane-empty", textContent: empty }) : null].filter(Boolean) : [startRow(own)],
     }), due, done),
     activeHabits().length ? weeklySummary() : null,
     ...groups.map((name) => groupLane(name, due.filter((h) => groupOf(h) === name), day)),
@@ -1477,12 +1492,16 @@ function compareControls(range) {
   const controls = [
     pillSelect(t("compareWith"), "period:compare", p.compare, comparesFor(p.unit).map((m) => [m, t(`cmp_${m}`, { span: periodsText(p.unit, AVERAGE_OF[p.unit]) })]), (v) => set({ compare: v })),
   ];
+  const extra = [];
+  const setTo = [];
   if (range.cut < range.to) {
-    controls.push(pillSelect(t("countBy"), "period:full", p.full ? "full" : "same", [["same", t("sameDays")], ["full", t("wholePeriod")]], (v) => set({ full: v === "full" })));
+    extra.push(pillSelect(t("countBy"), "period:full", p.full ? "full" : "same", [["same", t("sameDays")], ["full", t("wholePeriod")]], (v) => set({ full: v === "full" })));
+    if (p.full) setTo.push(t("wholePeriod"));
   }
   const groups = allGroups();
   if (groups.length) {
-    controls.push(pillSelect(t("group"), "period:group", p.group, [["", t("allGroups")], ...groups.map((g) => [g, g])], (v) => set({ group: v, details: null })));
+    extra.push(pillSelect(t("group"), "period:group", p.group, [["", t("allGroups")], ...groups.map((g) => [g, g])], (v) => set({ group: v, details: null })));
+    if (p.group) setTo.push(p.group);
   }
   if (p.unit === "custom") {
     const date = (field, label) => {
@@ -1504,8 +1523,18 @@ function compareControls(range) {
     };
     controls.push(el("span", { class: "meta-group" }, [date("from", t("rangeFrom")), el("span", { class: "meta-label", textContent: "–" }), date("to", t("rangeTo"))]));
   }
-  controls.push(textButton(t("downloadCsv"), downloadCompareCsv, { small: true }));
-  return el("div", { class: "item-meta compare-controls" }, controls);
+  extra.push(textButton(t("downloadCsv"), downloadCompareCsv, { small: true }));
+  const more = el("details", {
+    class: "more-options compare-more",
+    open: Boolean(ui.compareMore),
+    ontoggle: () => {
+      ui.compareMore = more.open;
+    },
+  }, [
+    el("summary", { "data-focus-key": "period:more" }, [el("span", { textContent: t("compareOptions") }), setTo.length ? el("span", { class: "more-set", textContent: setTo.join(" · ") }) : null]),
+    el("div", { class: "item-meta" }, extra),
+  ]);
+  return el("div", { class: "compare-controls" }, [el("div", { class: "item-meta" }, controls), more]);
 }
 
 function downloadCompareCsv() {
@@ -1993,7 +2022,9 @@ function progressTabs() {
   const pick = (tab) => {
     ui.progressTab = tab;
     write(local, PROGRESS_TAB_KEY, tab);
-    render();
+    ui.focus = `progress:${tab}`;
+    if (location.hash === `#progress/${tab}`) render();
+    else location.hash = `#progress/${tab}`;
   };
   return el("nav", { class: "progress-tabs", "aria-label": t("progressViews") }, [
     el("span", { class: "segmented" }, PROGRESS_TABS.map((tab) =>
@@ -2265,20 +2296,61 @@ function progressView() {
   return [progressTabs(), ...tab(active)];
 }
 
+const templateFields = (template) => ({
+  name: t(`tpl_${template.key}`),
+  type: template.type,
+  target: template.target ?? DEFAULT_TARGET[template.type],
+  unit: template.unit ? t(`unit_${template.unit}`) : "",
+  track: template.track ?? "",
+});
+
+const newHabit = () => ({ id: uid(), name: "", type: "check", target: 1, unit: "", start: today(), archived: false });
+
+// From a template the habit is added at once, since it already has a name.
 function addHabit(template) {
-  const habit = { id: uid(), name: "", type: "check", target: 1, unit: "", start: today(), archived: false };
-  if (template) {
-    Object.assign(habit, {
-      name: t(`tpl_${template.key}`),
-      type: template.type,
-      target: template.target ?? DEFAULT_TARGET[template.type],
-      unit: template.unit ? t(`unit_${template.unit}`) : "",
-      ...(template.track ? { track: template.track } : {}),
-    });
-  }
-  ui.focus = `${habit.id}:name`;
+  const habit = { ...newHabit(), ...templateFields(template) };
   ui.openHabit = habit.id;
   store.commit({ t: "habit", habit });
+  if (currentView() === "habits") return toast(t("habitAdded", { name: habitName(habit) }));
+  toast(t("habitAdded", { name: habitName(habit) }), {
+    action: t("edit"),
+    onAction: () => {
+      ui.openHabit = habit.id;
+      ui.focus = `${habit.id}:name`;
+      location.hash = "#habits";
+    },
+  });
+}
+
+// A new habit stays out of the data until it is added with a name.
+function startDraft(returnTo = null) {
+  ui.draft = newHabit();
+  ui.draftError = false;
+  ui.returnTo = returnTo;
+  ui.openHabit = null;
+  ui.focus = `${ui.draft.id}:name`;
+}
+
+function leaveDraft() {
+  const back = ui.returnTo;
+  ui.draft = null;
+  ui.draftError = false;
+  ui.returnTo = null;
+  if (back) location.hash = `#${back}`;
+  else render();
+}
+
+function addDraft() {
+  const habit = ui.draft;
+  if (!habit.name.trim()) {
+    ui.draftError = true;
+    ui.focus = `${habit.id}:name`;
+    render();
+    return;
+  }
+  store.commit({ t: "habit", habit }, { quiet: true });
+  toast(t("habitAdded", { name: habitName(habit) }));
+  leaveDraft();
 }
 
 // Unpicking the last day goes back to every day.
@@ -2365,10 +2437,12 @@ const MEASURE_PRESETS = [
 const MAX_MEASURES = 3;
 
 // What each session measures besides its time or amount, and one figure worked out from two of them.
-function measureFields(habit, patch) {
+// `get` reads the habit as saved now, since names and units are saved while typed, without a repaint.
+function measureFields(habit, patch, get = () => habit) {
   const list = habit.measures ?? [];
-  const set = (next) => patch({ measures: next.length ? next : undefined, ratio: validRatio({ ...habit, measures: next }) });
-  const change = (m, field, value, opts) => patch({ measures: list.map((x) => (x.id === m.id ? { ...x, [field]: value } : x)) }, opts);
+  const now = () => get()?.measures ?? [];
+  const set = (next) => patch({ measures: next.length ? next : undefined, ratio: validRatio({ ...get(), measures: next }) });
+  const change = (m, field, value, opts) => patch({ measures: now().map((x) => (x.id === m.id ? { ...x, [field]: value } : x)) }, opts);
   const betterSelect = (key, value, label, onchange) => pillSelect(label, key, value, [["higher", t("better_higher")], ["lower", t("better_lower")]], onchange);
   const rows = list.map((m) => {
     const name = el("input", {
@@ -2395,13 +2469,13 @@ function measureFields(habit, patch) {
       name,
       unit,
       betterSelect(`${habit.id}:better:${m.id}`, m.better, t("betterFor", { name: measureLabel(habit, m).name }), (v) => change(m, "better", v)),
-      iconButton("x", t("removeMeasure", { name: measureLabel(habit, m).name }), () => set(list.filter((x) => x.id !== m.id))),
+      iconButton("x", t("removeMeasure", { name: measureLabel(habit, m).name }), () => set(now().filter((x) => x.id !== m.id))),
     ]);
   });
   const add = (preset) => {
     const m = { id: uid(), name: preset.key === "custom" ? "" : t(`preset_${preset.key}`), unit: preset.unit, better: "higher" };
     ui.focus = `${habit.id}:measure:${m.id}`;
-    set([...list, m]);
+    set([...now(), m]);
   };
   const presets = list.length < MAX_MEASURES
     ? el("div", { class: "chips", role: "group", "aria-label": t("addMeasure") }, MEASURE_PRESETS.map((x) =>
@@ -2498,12 +2572,18 @@ function habitSummary(habit) {
 const labelled = (label, input, after = "", cls = "meta-group") =>
   el("label", { class: cls }, [el("span", { class: "meta-label", textContent: label }), input, after ? el("span", { class: "meta-label", textContent: after }) : null]);
 
-// Asks once a day per habit how far back a rule change reaches.
+// Asks once a day per habit how far back a rule change reaches; changes made while it asks are asked about together.
 function patchRules(habit, patch) {
+  const current = data().habits.find((h) => h.id === habit.id);
+  if (!current) return;
+  const merged = ui.rulePrompt?.id === habit.id ? { ...ui.rulePrompt.patch, ...patch } : patch;
   const picked = ui.rulesPicked[habit.id];
-  if (!asksRuleChoice(habit, patch, today())) return commitRules(habit, patch, "today");
-  if (picked?.day === today()) return commitRules(habit, patch, picked.scope);
-  ui.rulePrompt = { id: habit.id, patch };
+  if (!asksRuleChoice(current, merged, today())) return commitRules(habit, merged, "today");
+  // Nothing logged to count differently: past days keep their rules without asking.
+  if (!loggedBefore(data(), habit.id, today())) return commitRules(habit, merged, "today");
+  if (picked?.day === today()) return commitRules(habit, merged, picked.scope);
+  ui.rulePrompt = { id: habit.id, patch: merged };
+  ui.focus = `${habit.id}:rulesToday`;
   render();
 }
 
@@ -2516,14 +2596,29 @@ function commitRules(habit, patch, scope) {
   commitAll([{ t: "habit", habit: next }, ...recountOps(data(), current, next)]);
 }
 
+function ruleChanges(habit, patch) {
+  const next = { ...habit, ...patch };
+  const changed = (...keys) => keys.some((k) => k in patch && JSON.stringify(patch[k]) !== JSON.stringify(habit[k]));
+  const out = [];
+  if (changed("type")) out.push(`${t("type")}: ${t(`type_${next.type}`)}`);
+  if (changed("target") && next.type !== "check" && next.type !== "avoid") out.push(`${t("target")}: ${num(next.target)}`);
+  if (changed("days", "every")) out.push(`${t("schedule")}: ${scheduleText(next)}`);
+  if (changed("track")) out.push(`${t("trackLabel")}: ${t(`track_${next.track || "none"}`)}`);
+  if (changed("minimum")) out.push(`${t("minimumLabel")}: ${num(next.minimum || 0)}`);
+  if (changed("combine")) out.push(`${t("combineLabel")}: ${t(`combine_${next.combine === "separate" ? "separate" : "add"}`)}`);
+  return out;
+}
+
 function rulePromptRow(habit) {
   const { patch } = ui.rulePrompt;
   const apply = (scope) => () => commitRules(habit, patch, scope);
   const cancel = () => {
     ui.rulePrompt = null;
+    ui.focus = `${habit.id}:type:${habit.type}`;
     render();
   };
   return el("div", { class: "rule-prompt", role: "group", "aria-label": t("rulesPrompt") }, [
+    el("p", { class: "item-marks" }, ruleChanges(habit, patch).map((text) => mark(text, "yellow"))),
     el("p", { class: "hint", textContent: t("rulesPrompt") }),
     el("div", { class: "row" }, [
       el("button", { type: "button", class: "btn", "data-focus-key": `${habit.id}:rulesToday`, textContent: t("rulesFromToday"), onclick: apply("today") }),
@@ -2539,94 +2634,53 @@ function restoreHabit(habit) {
   if (current) commitAll(restoreOps(data(), current, today(), uid));
 }
 
-function editRow(habit) {
-  const open = ui.openHabit === habit.id;
-  const patch = (p, opts) => patchHabit(habit.id, p, opts);
-  const patchRule = (p) => patchRules(habit, p);
-  const peers = peersOf(habit);
-  const at = peers.findIndex((h) => h.id === habit.id);
-  const editorId = `habit-${habit.id}`;
-  const toggle = el("button", {
-    type: "button",
-    class: "habit-toggle",
-    "aria-expanded": String(open),
-    "aria-controls": open ? editorId : null,
-    "data-focus-key": `${habit.id}:toggle`,
-    onclick: () => {
-      ui.openHabit = open ? null : habit.id;
-      ui.confirm = null;
-      render();
-    },
-  }, [el("span", { class: "item-title", textContent: habitName(habit) }), icon(open ? "up" : "down")]);
-  const head = el("div", { class: "edit-row" }, [
-    toggle,
-    el("div", { class: "item-actions" }, [
-      habit.archived ? textButton(t("restore"), () => restoreHabit(habit), { small: true }) : null,
-      iconButton("up", t("moveUp"), () => moveHabit(habit, -1), { disabled: at === 0, "data-focus-key": `${habit.id}:up` }),
-      iconButton("down", t("moveDown"), () => moveHabit(habit, 1), { disabled: at === peers.length - 1, "data-focus-key": `${habit.id}:down` }),
-    ]),
-  ]);
-  if (!open) return el("article", { class: "item", "data-id": habit.id }, [head, habitSummary(habit)]);
+const TARGET_AFTER = { weekly: "timesWeek", monthly: "timesMonth", amount: "aDay", timer: "minDay" };
+const WHOLE_TARGET = new Set(["weekly", "monthly"]);
 
-  const name = el("input", {
-    class: "name-input",
-    value: habit.name,
-    placeholder: t("namePlaceholder"),
-    "data-focus-key": `${habit.id}:name`,
-    oninput: () => patch({ name: name.value }, { quiet: true }),
-    onchange: () => render(),
-    onkeydown: (e) => e.key === "Enter" && name.blur(),
+function editorSection(id, title, children) {
+  return el("div", { class: "editor-section", role: "group", "aria-labelledby": id }, [el("h3", { class: "field-label", id, textContent: title }), ...children]);
+}
+
+function typePicker(habit, patchRule) {
+  return el("div", { class: "type-options", role: "radiogroup", "aria-label": t("type") }, TYPES.map((k) => {
+    const input = el("input", {
+      type: "radio",
+      name: `type-${habit.id}`,
+      value: k,
+      checked: habit.type === k,
+      "data-focus-key": `${habit.id}:type:${k}`,
+      onchange: () => input.checked && patchRule({ type: k, target: DEFAULT_TARGET[k] }),
+    });
+    return el("label", { class: "type-option" }, [
+      input,
+      el("span", { class: "type-text" }, [el("span", { class: "type-name", textContent: t(`type_${k}`) }), el("span", { class: "type-hint", textContent: t(`typeHint_${k}`) })]),
+    ]);
+  }));
+}
+
+function unitInput(habit, patch) {
+  const unit = el("input", {
+    class: "unit-input",
+    value: habit.unit ?? "",
+    maxLength: 20,
+    placeholder: t("unitPlaceholder"),
+    "aria-label": t("unit"),
+    "data-focus-key": `${habit.id}:unit`,
+    oninput: () => patch({ unit: unit.value }, { quiet: true }),
+    // Past amounts keep their numbers, so a new unit misreads them.
+    onchange: () => habit.start < today() && habit.unit?.trim() && unit.value.trim() !== habit.unit.trim() && toast(t("unitChanged")),
   });
-  const type = el(
-    "select",
-    { class: "pill-select", "data-focus-key": `${habit.id}:type`, onchange: () => patchRule({ type: type.value, target: DEFAULT_TARGET[type.value] }) },
-    TYPES.map((k) => el("option", { value: k, textContent: t(`type_${k}`) })),
-  );
-  type.value = habit.type;
-  const fields = [labelled(t("type"), type)];
-  if (habit.type !== "check" && habit.type !== "avoid") {
-    const target = el("input", {
-      type: "number",
-      class: "num-input",
-      min: 1,
-      step: "any",
-      inputMode: "decimal",
-      value: habit.target,
-      "data-focus-key": `${habit.id}:target`,
-      onchange: () => patchRule({ target: Number(target.value) > 0 ? Number(target.value) : 1 }),
-    });
-    fields.push(labelled(t("target"), target, t({ weekly: "timesWeek", monthly: "timesMonth", amount: "aDay", timer: "minDay" }[habit.type])));
-  }
-  if (canTrack(habit)) fields.push(...trackFields(habit, patchRule));
-  if (isTracked(habit)) fields.push(measureFields(habit, patch));
-  if (habit.type === "amount" || (isTracked(habit) && habit.track === "amount")) {
-    const unit = el("input", {
-      class: "unit-input",
-      value: habit.unit ?? "",
-      placeholder: t("unitPlaceholder"),
-      "data-focus-key": `${habit.id}:unit`,
-      oninput: () => patch({ unit: unit.value }, { quiet: true }),
-      // Past amounts keep their numbers, so a new unit misreads them.
-      onchange: () => habit.start < today() && habit.unit?.trim() && unit.value.trim() !== habit.unit.trim() && toast(t("unitChanged")),
-    });
-    fields.push(labelled(t("unit"), unit));
-  }
+  return unit;
+}
+
+function moreOptions(habit, { patch, patchRule, get }) {
   const start = el("input", {
     type: "date",
     value: habit.start,
     max: today(),
     "data-focus-key": `${habit.id}:start`,
-    onchange: () => start.value && patch({ start: start.value }),
+    onchange: () => start.value && patch({ start: start.value > today() ? today() : start.value }),
   });
-  fields.push(labelled(t("since"), start));
-  const time = el("input", {
-    type: "time",
-    value: habit.time ?? "",
-    "data-focus-key": `${habit.id}:time`,
-    onchange: () => patch({ time: time.value }),
-  });
-  fields.push(labelled(t("at"), time));
-  if (canSchedule(habit)) fields.push(...scheduleFields(habit, patchRule));
   const group = el("input", {
     class: "unit-input",
     value: habit.group ?? "",
@@ -2637,32 +2691,192 @@ function editRow(habit) {
   });
   // `list` is read-only as a property.
   group.setAttribute("list", "groups");
-  fields.push(labelled(t("group"), group), alsoInField(habit, patch));
+  const fields = [labelled(t("since"), start), labelled(t("group"), group), alsoInField(habit, patch)];
+  if (canTrack(habit)) fields.push(...trackFields(habit, patchRule));
+  if (isTracked(habit) && habit.track === "amount" && habit.type !== "amount") fields.push(labelled(t("unit"), unitInput(habit, patch)));
+  const set = [
+    groupsOf(habit).length ? groupsOf(habit).join(", ") : null,
+    isTracked(habit) ? t(`track_${habit.track}`) : null,
+    habit.start < today() ? `${t("since")} ${fmtDay(habit.start)}` : null,
+  ].filter(Boolean);
+  const details = el("details", {
+    class: "more-options",
+    open: Boolean(ui.moreOpen[habit.id]),
+    ontoggle: () => {
+      ui.moreOpen[habit.id] = details.open;
+    },
+  }, [
+    el("summary", { "data-focus-key": `${habit.id}:more` }, [el("span", { textContent: t("moreOptions") }), set.length ? el("span", { class: "more-set", textContent: set.join(" · ") }) : null]),
+    el("div", { class: "editor-fields" }, [el("div", { class: "item-meta" }, fields), isTracked(habit) ? measureFields(habit, patch, get) : null]),
+  ]);
+  return details;
+}
 
+function habitEditor(habit, { patch, patchRule, get, onName, draft = false }) {
+  const errorId = `${habit.id}-name-error`;
+  const showError = draft && ui.draftError;
+  const name = el("input", {
+    class: "name-input",
+    value: habit.name,
+    maxLength: 80,
+    placeholder: t("namePlaceholder"),
+    "aria-invalid": showError ? "true" : null,
+    "aria-describedby": showError ? errorId : null,
+    "data-focus-key": `${habit.id}:name`,
+    oninput: () => {
+      patch({ name: name.value }, { quiet: true });
+      onName?.(name.value);
+    },
+    onkeydown: (e) => e.key === "Enter" && (draft ? addDraft() : name.blur()),
+  });
+  const pickTemplate = (x) => {
+    ui.draft = { ...ui.draft, ...templateFields(x) };
+    ui.draftError = false;
+    ui.focus = `${habit.id}:name`;
+    render();
+  };
+  const templates = draft && !habit.name
+    ? el("div", { class: "setting" }, [
+      el("p", { class: "hint", textContent: t("orTemplate") }),
+      el("div", { class: "chips" }, TEMPLATES.map((x) => el("button", { type: "button", class: "chip chip-small", "data-focus-key": `${habit.id}:tpl:${x.key}`, onclick: () => pickTemplate(x) }, [icon("plus"), el("span", { textContent: t(`tpl_${x.key}`) })]))),
+    ])
+    : null;
+
+  const goal = [];
+  if (habit.type !== "check" && habit.type !== "avoid") {
+    const whole = WHOLE_TARGET.has(habit.type);
+    const target = el("input", {
+      type: "number",
+      class: "num-input",
+      min: 1,
+      step: whole ? 1 : "any",
+      inputMode: whole ? "numeric" : "decimal",
+      value: habit.target,
+      "aria-label": t("target"),
+      "data-focus-key": `${habit.id}:target`,
+      onchange: () => {
+        const n = Number(target.value);
+        patchRule({ target: n > 0 ? (whole ? Math.max(1, Math.round(n)) : n) : 1 });
+      },
+    });
+    goal.push(el("div", { class: "editor-row" }, [target, habit.type === "amount" ? unitInput(habit, patch) : null, el("span", { class: "meta-label", textContent: t(TARGET_AFTER[habit.type]) })]));
+  }
+
+  const time = el("input", {
+    type: "time",
+    value: habit.time ?? "",
+    "data-focus-key": `${habit.id}:time`,
+    onchange: () => patch({ time: time.value || undefined }),
+  });
+  const when = [...(canSchedule(habit) ? scheduleFields(habit, patchRule) : []), labelled(t("timeOfDay"), time)];
+
+  return [
+    el("div", { class: "field" }, [
+      el("label", { class: "field-label", for: `${habit.id}-name`, textContent: t("habitName") }),
+      Object.assign(name, { id: `${habit.id}-name` }),
+      showError ? el("p", { class: "field-error", id: errorId, textContent: t("nameNeeded") }) : null,
+    ]),
+    templates,
+    editorSection(`${habit.id}-what`, t("editWhat"), [typePicker(habit, patchRule)]),
+    goal.length ? editorSection(`${habit.id}-goal`, t("editGoal"), goal) : null,
+    editorSection(`${habit.id}-when`, t("editWhen"), [el("div", { class: "editor-row" }, when)]),
+    ui.rulePrompt?.id === habit.id ? rulePromptRow(get()) : null,
+    moreOptions(habit, { patch, patchRule, get }),
+    hasPastRules(habit) ? el("p", { class: "item-marks" }, [mark(t("rulesSinceMark", { date: fmtDay(rulesSince(habit), longDay) }))]) : null,
+  ];
+}
+
+// A rule change still waiting for its scope is answered first, so it is never dropped unseen.
+function closeEditor(habit) {
+  if (ui.rulePrompt?.id === habit.id) ui.focus = `${habit.id}:rulesToday`;
+  else {
+    ui.openHabit = null;
+    ui.focus = `${habit.id}:toggle`;
+  }
+  render();
+}
+
+function editRow(habit) {
+  const open = ui.openHabit === habit.id;
+  const get = () => data().habits.find((h) => h.id === habit.id);
+  const patch = (p, opts) => patchHabit(habit.id, p, opts);
+  const patchRule = (p) => patchRules(habit, p);
+  const peers = peersOf(habit);
+  const at = peers.findIndex((h) => h.id === habit.id);
+  const editorId = `habit-${habit.id}`;
+  const title = el("span", { class: "item-title", textContent: habitName(habit) });
+  const toggle = el("button", {
+    type: "button",
+    class: "habit-toggle",
+    "aria-expanded": String(open),
+    "aria-controls": open ? editorId : null,
+    "data-focus-key": `${habit.id}:toggle`,
+    onclick: () => {
+      if (open) return closeEditor(habit);
+      ui.openHabit = habit.id;
+      render();
+    },
+  }, [title, icon(open ? "up" : "down")]);
+  const head = el("div", { class: "edit-row" }, [
+    toggle,
+    el("div", { class: "item-actions" }, [
+      habit.archived ? textButton(t("restore"), () => restoreHabit(habit), { small: true }) : null,
+      iconButton("up", t("moveUp"), () => moveHabit(habit, -1), { disabled: at === 0, "data-focus-key": `${habit.id}:up` }),
+      iconButton("down", t("moveDown"), () => moveHabit(habit, 1), { disabled: at === peers.length - 1, "data-focus-key": `${habit.id}:down` }),
+    ]),
+  ]);
+  if (!open) return el("article", { class: "item", "data-id": habit.id }, [head, habitSummary(habit)]);
+
+  // A rule change waiting for its scope shows as picked, so the fields match what the prompt asks about.
+  const shown = ui.rulePrompt?.id === habit.id ? { ...habit, ...ui.rulePrompt.patch } : habit;
   const archive = () => {
-    const now = data().habits.find((h) => h.id === habit.id);
+    const now = get();
     ui.openHabit = null;
     undoable(t("archivedName", { name: habitName(now) }), archiveOps(now, today()), () => patchHabit(habit.id, { archived: false, archivedAt: undefined }));
   };
   const remove = () => {
-    ui.openHabit = null;
-    store.commit({ t: "delHabit", id: habit.id });
+    const name = habitName(get());
+    confirmDialog({
+      title: t("deleteHabitTitle", { name }),
+      body: t("deleteHabitBody"),
+      confirmLabel: t("deleteHabit"),
+      cancelLabel: t("keepHabit"),
+      onConfirm: () => {
+        ui.openHabit = null;
+        store.commit({ t: "delHabit", id: habit.id });
+      },
+    });
   };
-  const confirmKey = `habit:${habit.id}`;
-  const actions = ui.confirm === confirmKey
-    ? confirmButtons(t("deleteConfirm", { name: habitName(habit) }), remove, render)
-    : [
-      habit.archived ? null : textButton(t("archive"), archive, { small: true }),
-      textButton(t("deleteHabit"), () => setConfirm(confirmKey, render), { small: true, danger: true }),
-    ];
   return el("article", { class: "item is-open", "data-id": habit.id }, [
     head,
     el("div", { class: "habit-editor", id: editorId }, [
-      labelled(t("habitName"), name),
-      el("div", { class: "item-meta" }, fields),
-      ui.rulePrompt?.id === habit.id ? rulePromptRow(habit) : null,
-      hasPastRules(habit) ? el("p", { class: "item-marks" }, [mark(t("rulesSinceMark", { date: fmtDay(rulesSince(habit), longDay) }))]) : null,
-      el("div", { class: "row" }, actions),
+      ...habitEditor(shown, { patch, patchRule, get, onName: (v) => (title.textContent = v.trim() || t("untitled")) }),
+      el("div", { class: "row editor-footer" }, [
+        el("button", { type: "button", class: "btn btn-primary", "data-focus-key": `${habit.id}:done`, onclick: () => closeEditor(habit) }, [el("span", { textContent: t("done") })]),
+        el("span", { class: "hint", textContent: t("savesAsYouGo") }),
+        el("span", { class: "row editor-danger" }, [
+          habit.archived ? null : textButton(t("archive"), archive, { small: true }),
+          textButton(t("deleteHabit"), remove, { small: true, danger: true }),
+        ]),
+      ]),
+    ]),
+  ]);
+}
+
+function draftRow(habit) {
+  const patch = (p, opts) => {
+    ui.draft = { ...ui.draft, ...p };
+    if (p.name?.trim()) ui.draftError = false;
+    if (!opts?.quiet) render();
+  };
+  return el("article", { class: "item is-open is-draft", "data-id": habit.id }, [
+    el("h3", { class: "item-title draft-title", textContent: t("newHabit") }),
+    el("div", { class: "habit-editor" }, [
+      ...habitEditor(habit, { patch, patchRule: patch, get: () => ui.draft, draft: true }),
+      el("div", { class: "row editor-footer" }, [
+        el("button", { type: "button", class: "btn btn-primary", "data-focus-key": `${habit.id}:add`, onclick: addDraft }, [icon("plus"), el("span", { textContent: t("addHabit") })]),
+        textButton(t("cancel"), leaveDraft, { small: true }),
+      ]),
     ]),
   ]);
 }
@@ -2700,44 +2914,74 @@ function breakRow(item) {
   ]);
 }
 
-function templatePicker() {
-  const select = el(
-    "select",
-    {
-      class: "pill-select",
-      "aria-label": t("templates"),
-      "data-focus-key": "habits:template",
-      onchange: () => {
-        const template = TEMPLATES.find((x) => x.key === select.value);
-        if (template) addHabit(template);
-      },
-    },
-    [el("option", { value: "", textContent: t("fromTemplate") }), ...TEMPLATES.map((x) => el("option", { value: x.key, textContent: t(`tpl_${x.key}`) }))],
-  );
-  return select;
-}
-
 function habitsView() {
   const current = habits().filter((h) => !h.archived);
   const archived = habits().filter((h) => h.archived);
   const breaks = [...(data().breaks ?? [])].sort((a, b) => (a.from < b.from ? 1 : a.from > b.from ? -1 : 0));
   const addBreak = () => store.commit({ t: "break", break: { id: uid(), from: today(), to: addDays(today(), 6), habitId: "" } });
+  const add = () => {
+    startDraft();
+    render();
+  };
   return [
     el("datalist", { id: "groups" }, allGroups().map((name) => el("option", { value: name }))),
-    lane("yellow", t("habits"), {
+    lane("muted", t("habits"), {
       count: current.length ? t("habits", { count: current.length }) : "",
-      tools: [current.length ? templatePicker() : null, textButton(t("addHabit"), () => addHabit(), { plus: true })],
-      rows: current.length ? current.map(editRow) : [startRow(() => addHabit(), t("habitsEmpty"))],
+      tools: ui.draft ? [] : [textButton(t("addHabit"), add, { plus: true })],
+      rows: ui.draft || current.length ? [ui.draft ? draftRow(ui.draft) : null, ...current.map(editRow)].filter(Boolean) : [startRow(add, t("habitsEmpty"))],
     }),
     habits().length ? lane("blue", t("breaks"), { tools: [textButton(t("addBreak"), addBreak, { plus: true })], rows: breaks.map(breakRow), empty: t("breaksEmpty") }) : null,
     archived.length ? lane("muted", t("archived"), { count: t("habits", { count: archived.length }), rows: archived.map(editRow) }) : null,
   ];
 }
 
-const currentView = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "today");
+// "#progress/journal" opens a view and, for Progress, one of its tabs.
+const route = () => location.hash.slice(1).split("/");
+const currentView = () => (VIEWS.includes(route()[0]) ? route()[0] : "today");
+
+// A repaint while a press is under way swaps the pressed control for a new one, and the press is lost.
+// Held until released, or for PRESS_MS at most, in case the release never reaches the page.
+const PRESS_MS = 3000;
+let pressAt = 0;
+let repaintWaiting = false;
+const pressing = () => pressAt > 0 && performance.now() - pressAt < PRESS_MS;
+function flushRepaint() {
+  if (!repaintWaiting || pressing()) return;
+  repaintWaiting = false;
+  render();
+}
+document.addEventListener("pointerdown", () => {
+  pressAt = performance.now();
+  setTimeout(flushRepaint, PRESS_MS + 1);
+}, true);
+const released = () => setTimeout(() => {
+  pressAt = 0;
+  flushRepaint();
+});
+document.addEventListener("pointerup", released, true);
+document.addEventListener("pointercancel", released, true);
+// The field that last saved, and its value then: a repaint it causes keeps the saved value.
+let changed = null;
+document.addEventListener("change", (e) => {
+  changed = [e.target, e.target.value];
+  // A pick in a select's list may end the press without a pointerup reaching the page.
+  if (e.target.tagName === "SELECT") pressAt = 0;
+}, true);
+
+const TYPED = new Set(["text", "search", "number", "date", "time", "email", "url", "tel", "password"]);
+const typedValue = (node) => (node?.tagName === "TEXTAREA" || (node?.tagName === "INPUT" && TYPED.has(node.type)) ? node.value : null);
 
 function render() {
+  if (pressing()) {
+    repaintWaiting = true;
+    return;
+  }
+  repaintWaiting = false;
   const view = currentView();
+  if (view === "progress" && PROGRESS_TABS.includes(route()[1]) && ui.progressTab !== route()[1]) {
+    ui.progressTab = route()[1];
+    write(local, PROGRESS_TAB_KEY, ui.progressTab);
+  }
   for (const tab of document.querySelectorAll(".tab")) {
     if (tab.getAttribute("href") === `#${view}`) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -2759,17 +3003,27 @@ function render() {
   const active = document.activeElement;
   const jump = Boolean(ui.focus);
   const focus = ui.focus ?? active?.dataset?.focusKey;
+  // What is being typed in a field that saves only when left; the repaint would put the saved value back.
+  const saved = changed?.[0] === active && changed[1] === active.value;
+  const half = active?.value === "" && (active.type === "date" || active.type === "time");
+  const typed = jump || saved || half ? null : typedValue(active);
   let selection = null;
   if (!jump && active?.selectionStart != null) selection = [active.selectionStart, active.selectionEnd];
   ui.focus = null;
 
   const builders = { today: todayView, tasks: tasksView, progress: progressView, habits: habitsView };
   $("#view").replaceChildren(...builders[view]().filter(Boolean));
+  $("#view").removeAttribute("aria-busy");
   ui.popped = null;
   for (const wrap of document.querySelectorAll(".heatmap-wrap")) wrap.scrollLeft = wrap.scrollWidth;
 
   const node = focus && document.querySelector(`[data-focus-key="${CSS.escape(focus)}"]`);
   if (node) {
+    if (typed != null && typedValue(node) != null && node.value !== typed) {
+      node.value = typed;
+      // A value set here fires no change event, so leaving the field saves it.
+      node.addEventListener("blur", () => node.dispatchEvent(new Event("change")), { once: true });
+    }
     node.focus({ preventScroll: !jump });
     try {
       if (selection) node.setSelectionRange(...selection);
@@ -3328,11 +3582,18 @@ $("#appVersion").textContent = `v${VERSION}`;
 $("#language").value = startLanguage(read(local, LANG_KEY));
 tellWorker();
 $("#language").addEventListener("change", (e) => changeLanguage(e.target.value));
+// theme.js applies it on load, before the first paint.
+$("#theme").value = read(local, THEME_KEY) || "";
+$("#theme").addEventListener("change", (e) => {
+  write(local, THEME_KEY, e.target.value);
+  globalThis.setTheme?.(e.target.value);
+});
 applyTranslations();
 initSettings();
 document.addEventListener("keydown", stepDays);
 window.addEventListener("hashchange", () => {
   ui.confirm = null;
+  if (currentView() !== "habits") ui.returnTo = null;
   render();
   window.scrollTo(0, 0);
 });

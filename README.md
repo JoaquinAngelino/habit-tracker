@@ -2,22 +2,22 @@
 
 A minimal habit tracker in the style of [Daily Standup Generator](https://github.com/JoaquinAngelino/daily-standup-generator). Check habits off each day, see streaks, completion rates and a year heatmap, set goals with a deadline and a pace line, and keep a list of one-off tasks.
 
-In English and Spanish (picked from the browser, switchable in the top bar), and built for phones first. It installs as an app from the browser, or with **Settings → Install app** where the browser allows it.
+In English and Spanish (picked from the browser, switchable in **Settings**), light or dark (following the device, or picked in **Settings → App**), and built for phones first. It installs as an app from the browser, or with **Settings → Install app** where the browser allows it.
 
 ## Habits
 
-- **Daily**: done or not, every day.
+- **Check off**: done or not, on the days it is due.
 - **Weekly**: N times a week; the streak counts weeks that hit the target.
 - **Monthly**: N times a month; the streak counts months that hit the target.
 - **Amount**: a number toward a daily target, like 8 glasses or 20 pages.
 - **Timer**: minutes toward a daily target. **Start** and **Stop** on **Today** add the time that passed, and it keeps running if the app is closed.
 - **Avoid**: log a slip when it happens; every other day counts as clean.
 
-For amounts, weekly and monthly habits, **+** and **−** log more than once a day. **Habits → From a template** adds a common habit already filled in.
+For amounts, weekly and monthly habits, **+** and **−** log more than once a day. **Habits → Add habit** starts a new habit, kept as a draft until it has a name and is added; while the name is empty, a template fills in a common habit. Less used settings, like groups, the start date and sessions, sit under **More options**.
 
 ### Days off
 
-Daily, amount and timer habits can repeat every day, on some days of the week, or every few days counted from the day that was chosen. Any single day can be skipped, and **Habits → Breaks** pauses one habit or all of them between two dates, for a holiday or sick days. Avoid habits keep counting through a break.
+Check-off, amount and timer habits can repeat every day, on some days of the week, or every few days counted from the day that was chosen. Any single day can be skipped, and **Habits → Breaks** pauses one habit or all of them between two dates, for a holiday or sick days. Avoid habits keep counting through a break.
 
 A day off does not break the streak or count against the completion rate, and still counts if you log it anyway. For weekly and monthly habits, a week or month that a break touches is off unless its target was met.
 
@@ -25,7 +25,7 @@ A day off does not break the streak or count against the completion rate, and st
 
 Changing a habit's type, target or schedule asks how far back the change reaches: from today, so earlier days keep the rules they were logged under; since its current rules began; or its whole history. Later changes the same day follow the same answer until the app is reloaded. A new unit does not convert amounts already logged.
 
-The arrows in **Habits** set the order. A habit with a group, such as Morning, is listed with the rest of its group on **Today**, where **Mark all done** checks off the group's daily habits at once. A habit with a time of day shows it, and **Today** lists habits by time.
+The arrows in **Habits** set the order. A habit with a group, such as Morning, is listed with the rest of its group on **Today**, where **Mark all done** checks off the group's check-off habits at once. A habit with a time of day shows it, and **Today** lists habits by time.
 
 ### Notes and mood
 

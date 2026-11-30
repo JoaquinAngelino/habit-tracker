@@ -31,6 +31,7 @@ const SHELL = [
   "src/server.js",
   "src/storage.js",
   "src/store.js",
+  "src/theme.js",
   "src/ui.js",
   "src/version.js",
   "src/viewer.js",

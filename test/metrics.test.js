@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyData, streak, rate, isOff, level, goalProgress, habitAt, withRules, rulesSince, changesRules, asksRuleChoice, lastDay, recentLevels, restoreOps, archiveOps } from "../src/lib.js";
+import { emptyData, streak, rate, isOff, level, goalProgress, habitAt, withRules, rulesSince, changesRules, asksRuleChoice, lastDay, recentLevels, restoreOps, archiveOps, loggedBefore } from "../src/lib.js";
 import { correlations } from "../src/insights.js";
 import { toIcs } from "../src/ics.js";
 import { habitFacts, measure, rangeFor, comparisonRanges, compare, averageMeasure, bestRange, trendRanges, yearEarlier, habitExtremes, distribution, metricsCsv, periodAround, comparesFor, amountTotals } from "../src/metrics.js";
@@ -54,6 +54,16 @@ test("several edits on one day make one era, and a habit started today never get
   assert.equal(asksRuleChoice(daily, { name: "Other" }, TODAY), false);
   assert.equal(asksRuleChoice(daily, { days: [1] }, TODAY), true);
   assert.equal(changesRules(daily, { days: [1] }), true);
+});
+
+test("only days logged before today make a rule change worth asking about", () => {
+  const data = dataWith(daily, {});
+  assert.equal(loggedBefore(data, "h", TODAY), false);
+  data.log[TODAY] = { h: 1 };
+  assert.equal(loggedBefore(data, "h", TODAY), false);
+  data.skips = { "2026-11-20": { h: 1 } };
+  assert.equal(loggedBefore(data, "h", TODAY), true);
+  assert.equal(loggedBefore(data, "other", TODAY), false);
 });
 
 test("a schedule change from today leaves earlier weekends off", () => {

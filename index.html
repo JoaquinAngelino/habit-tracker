@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preload" href="fonts/barlow-condensed-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
+  <script src="src/theme.js"></script>
   <script type="module" src="src/app.js"></script>
 </head>
 <body>
@@ -30,7 +31,7 @@
   </header>
 
   <div id="banner" class="banner" role="alert" hidden></div>
-  <main id="view" class="work"></main>
+  <main id="view" class="work" aria-busy="true"></main>
 
   <main id="settings" class="work" hidden>
     <section class="lane" data-tone="muted" aria-labelledby="settingsSyncTitle">
@@ -81,12 +82,20 @@
     <section class="lane" data-tone="muted" aria-labelledby="settingsDataTitle">
       <div class="lane-head"><h2 id="settingsDataTitle" class="lane-title" data-i18n="settingsData">Your data</h2></div>
       <div class="rows setting-body">
-        <div class="row">
-          <button id="exportData" type="button" class="btn" data-i18n="exportData">Download my data</button>
-          <button id="importData" type="button" class="btn" data-i18n="importData">Import data</button>
-          <button id="exportMetrics" type="button" class="btn" data-i18n="exportMetrics">Download metrics</button>
-          <button id="calendarFile" type="button" class="btn" data-i18n="calendarFile">Download calendar</button>
-          <input id="importFile" type="file" accept=".json,.csv,application/json,text/csv" hidden>
+        <div class="field" role="group" aria-labelledby="dataDownloadTitle">
+          <span id="dataDownloadTitle" class="field-label" data-i18n="dataDownload">Download</span>
+          <div class="row">
+            <button id="exportData" type="button" class="btn" data-i18n="exportData">Download my data</button>
+            <button id="exportMetrics" type="button" class="btn-text btn-small" data-i18n="exportMetrics">Download metrics</button>
+            <button id="calendarFile" type="button" class="btn-text btn-small" data-i18n="calendarFile">Download calendar</button>
+          </div>
+        </div>
+        <div class="field" role="group" aria-labelledby="dataBringInTitle">
+          <span id="dataBringInTitle" class="field-label" data-i18n="dataBringIn">Bring in</span>
+          <div class="row">
+            <button id="importData" type="button" class="btn" data-i18n="importData">Import data</button>
+            <input id="importFile" type="file" accept=".json,.csv,application/json,text/csv" hidden>
+          </div>
         </div>
         <p id="importResult" class="hint" role="status" hidden></p>
       </div>
@@ -100,6 +109,14 @@
           <select id="language">
             <option value="en">English</option>
             <option value="es">Español</option>
+          </select>
+        </label>
+        <label class="field field-inline">
+          <span class="field-label" data-i18n="theme">Theme</span>
+          <select id="theme">
+            <option value="" data-i18n="theme_system">Same as the device</option>
+            <option value="light" data-i18n="theme_light">Light</option>
+            <option value="dark" data-i18n="theme_dark">Dark</option>
           </select>
         </label>
         <button id="installApp" type="button" class="btn" data-i18n="installApp" hidden>Install app</button>

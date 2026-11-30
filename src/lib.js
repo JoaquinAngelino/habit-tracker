@@ -148,6 +148,10 @@ export function normalize(data) {
 
 export const entry = (data, id, date) => data.log[date]?.[id] ?? 0;
 
+// Anything logged for the habit before `date`, which a rule change could count differently.
+export const loggedBefore = (data, id, date) =>
+  ["log", "sessions", "skips"].some((name) => Object.entries(data[name] ?? {}).some(([d, day]) => d < date && day?.[id]));
+
 export const note = (data, id, date) => data.notes?.[date]?.[id] ?? "";
 
 // A timer is an amount counted in minutes.
