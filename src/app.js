@@ -1,5 +1,5 @@
 import { $, el, icon, iconButton, mark, signedMark, lane, toast, confirmDialog, heatmap as heatmapGrid, heatmapLegend, lineChart, columnChart } from "./ui.js";
-import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, loggedBefore, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget } from "./lib.js";
+import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, loggedBefore, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget, periodOf, overOn, LIMIT_PERIODS, isUpcoming } from "./lib.js";
 import { weekdayPattern, correlations, moodLinks, sharedProgress, tagEffects, tagCounts, records, newRecords, weekSummary, eventsIn } from "./insights.js";
 import { UNITS, AVERAGE_OF, KPIS, GLOBAL_KPIS, LOWER_BETTER, RUN_KPIS, amountTotals, comparesFor, kpiValue, rangeFor, compare, habitFacts, measure, rangesWithData, trendRanges, yearEarlier, habitExtremes, distribution, pastRanges, metricsCsv, dailyScores, monthlyRates, forecast, periodGoal, comparisonRanges, measureDefs, sessionsIn, measureStats, improvement, rateIn } from "./metrics.js";
 import { toIcs } from "./ics.js";
@@ -397,6 +397,17 @@ function dueMark(task) {
   return task.due === today() ? mark(t("dueToday"), "yellow") : mark(t("overdue", { date }), "red");
 }
 
+const fromMark = (task) => (isUpcoming(task, today()) ? mark(t("fromOn", { date: fmtDay(task.from, { month: "short", day: "numeric" }) })) : null);
+
+function setTaskDates(task, dates) {
+  const next = { ...task, ...dates };
+  if (next.from && next.due && next.from > next.due) {
+    toast(t("fromAfterDue"));
+    return render();
+  }
+  patchTask(task.id, rescheduled(task, dates));
+}
+
 function dueRow(task) {
   return itemRow({
     id: task.id,
@@ -424,12 +435,21 @@ function taskRow(task) {
     KINDS.map((k) => el("option", { value: k, textContent: t(`kind_${k}`) })),
   );
   kind.value = task.kind;
+  const from = el("input", {
+    type: "date",
+    value: task.from ?? "",
+    max: task.due || null,
+    "aria-label": t("fromDate"),
+    "data-focus-key": `${task.id}:from`,
+    onchange: () => setTaskDates(task, { from: from.value }),
+  });
   const due = el("input", {
     type: "date",
     value: task.due,
+    min: task.from || null,
     "aria-label": t("dueDate"),
     "data-focus-key": `${task.id}:due`,
-    onchange: () => patchTask(task.id, rescheduled(task, due.value)),
+    onchange: () => setTaskDates(task, { due: due.value }),
   });
   const repeat = el(
     "select",
@@ -446,7 +466,9 @@ function taskRow(task) {
       title,
       el("div", { class: "item-meta" }, [
         kind,
+        el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("from") }), from]),
         el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("due") }), due]),
+        fromMark(task),
         dueMark(task),
         task.done ? null : repeat,
         stepsMark(task),
@@ -472,7 +494,7 @@ function addTask() {
 
 function tasksView() {
   const shown = data().tasks.filter((x) => ui.taskFilter === "all" || x.kind === ui.taskFilter);
-  const { open, done } = sortTasks(shown);
+  const { open, upcoming, done } = sortTasks(shown, today());
   const filter = el(
     "select",
     {
@@ -501,24 +523,27 @@ function tasksView() {
       count: open.length ? t("open", { count: open.length }) : "",
       tools: [filter, textButton(t("addTask"), addTask, { plus: true })],
       rows: open.map(taskRow),
-      empty: ui.taskFilter === "all" ? t("tasksEmpty") : t("filterEmpty"),
+      empty: upcoming.length ? t("tasksNoneNow") : ui.taskFilter === "all" ? t("tasksEmpty") : t("filterEmpty"),
     }),
+    upcoming.length ? lane("muted", t("upcoming"), { count: String(upcoming.length), rows: upcoming.map(taskRow) }) : null,
     done.length ? lane("muted", t("doneTasks"), { count: String(done.length), tools: [more, clear], rows: listed.map(taskRow) }) : null,
   ];
 }
 
-function tapeState(habit, value) {
-  if (habit.type === "avoid") return value > 0 ? "slipped" : "clean";
-  return isDone(habit, value) ? "done" : "todo";
+function tapeState(habit, value, day) {
+  if (habit.type !== "avoid") return isDone(habit, value) ? "done" : "todo";
+  return overOn(data(), habit, day) ? "slipped" : "clean";
 }
 
 const TAPE_TITLES = { slipped: "undoSlip", clean: "logSlip", done: "markUndone", todo: "markDone" };
 const TAPE_TONES = { slipped: " is-slip", done: " is-done", clean: " is-done", todo: "" };
 
 function todayTape(habit, day, value) {
-  const state = tapeState(habit, value);
+  const state = tapeState(habit, value, day);
   const tone = TAPE_TONES[state] + (state === "done" && ui.popped === habit.id ? " is-popping" : "");
-  if (isAmount(habit)) {
+  if (isAmount(habit) || limited(habit)) {
+    // A weekly or monthly limit is shown beside the row, as the day's amount is only part of it.
+    const of = isAmount(habit) ? habit.target || 1 : periodOf(habit) === "day" ? habit.limit : null;
     const input = el("input", {
       class: "tape-input",
       type: "number",
@@ -532,7 +557,7 @@ function todayTape(habit, day, value) {
       onchange: () => setLog(habit, day, Number(input.value) || 0),
       onkeydown: (e) => e.key === "Enter" && input.blur(),
     });
-    return el("label", { class: `tape item-tape${tone}` }, [input, el("span", { class: "tape-of", textContent: `/${num(habit.target || 1)}` })]);
+    return el("label", { class: `tape item-tape${tone}` }, [input, of == null ? null : el("span", { class: "tape-of", textContent: `/${num(of)}` })]);
   }
   const text = t(`tape_${state}`) + (value > 1 ? ` ×${value}` : "");
   return el("button", {
@@ -632,8 +657,12 @@ function todayRow(habit, day) {
   if (rule.type === "weekly" || rule.type === "monthly") {
     marks.push(mark(t(rule.type === "weekly" ? "thisWeek" : "thisMonth", { count: periodCount(d, habit, day), target: periodTarget(d, habit, day) })));
   }
+  if (limited(rule) && periodOf(rule) !== "day") {
+    const used = periodCount(d, habit, day);
+    marks.push(mark(t(periodOf(rule) === "week" ? "usedThisWeek" : "usedThisMonth", { count: num(used), limit: num(rule.limit) }), overOn(d, rule, day) ? "red" : null));
+  }
   if (isTracked(rule)) marks.push(...sessionMarks(habit, rule, day));
-  if (isAmount(rule) && unitOf(rule)) marks.push(mark(unitOf(rule)));
+  if ((isAmount(rule) || limited(rule)) && unitOf(rule)) marks.push(mark(unitOf(rule)));
   const dayOff = isOff(d, habit, day);
   if (!value && dayOff) marks.push(mark(offMark(d, habit, day)));
   const links = [];
@@ -650,7 +679,7 @@ function todayRow(habit, day) {
   if (countedByHand) marks.push(mark(t("loggedUntimed")));
   if (rule.type === "timer") {
     if (day === today()) actions.push(timerButton(habit));
-  } else if (!withSessions && (rule.type === "amount" || rule.type === "weekly" || rule.type === "monthly")) {
+  } else if (!withSessions && (rule.type === "amount" || rule.type === "weekly" || rule.type === "monthly" || limited(rule))) {
     actions.push(
       iconButton("minus", t("oneLess"), () => setLog(habit, day, Math.max(0, value - 1)), { disabled: !value }),
       iconButton("plus", t("oneMore"), () => setLog(habit, day, value + 1)),
@@ -671,6 +700,8 @@ function todayRow(habit, day) {
 }
 
 const amountText = (rule, v) => `${num(v)} ${unitOf(rule)}`.trim();
+const limited = (rule) => rule.type === "avoid" && rule.limit > 0;
+const limitText = (habit) => (limited(habit) ? t("atMost", { amount: amountText(habit, habit.limit), per: t(`limitPer_${periodOf(habit)}`) }) : t("noneAllowed"));
 
 // A measure's name and unit; the main one is the session's time or amount, a ratio is one measure per another.
 function measureLabel(habit, def) {
@@ -994,11 +1025,11 @@ function dayTags(day, current, set) {
   ]);
 }
 
-// Tasks due by today, kept for the rest of the day once checked off.
+// Dated tasks already started, kept for the rest of the day once checked off.
 function dueLane(day) {
   const now = today();
   if (day !== now) return null;
-  const { open, done } = sortTasks(data().tasks.filter((x) => x.due && x.due <= now && (!x.done || x.done === now)));
+  const { open, done } = sortTasks(data().tasks.filter((x) => (x.due || x.from) && (!x.done || x.done === now)), now);
   if (!open.length && !done.length) return null;
   return lane("blue", t("tasksDue"), {
     count: t("doneCount", { done: done.length, total: open.length + done.length }),
@@ -1283,7 +1314,7 @@ function cellText(habit, value, lvl, list = []) {
   if (lvl === "off") return t("cell_off");
   if (isTracked(habit) && list.length) return t("cell_sessions", { count: list.length, total: amountText(habit, list.reduce((a, b) => a + b, 0)) });
   if (isAmount(habit)) return t("cell_amount", { value: num(value), target: num(habit.target || 1) });
-  if (habit.type === "avoid") return t(lvl < 0 ? "cell_slipped" : "cell_clean");
+  if (habit.type === "avoid") return t(lvl < 0 ? "cell_slipped" : "cell_clean") + (value && limited(habit) ? ` · ${amountText(habit, value)}` : "");
   return t(value ? "cell_done" : "cell_missed") + (value > 1 ? ` ×${value}` : "");
 }
 
@@ -1687,10 +1718,10 @@ function compareRow(row, before, range, facts, was) {
   const open = p.details === habit.id;
   const now = rowFigures(row);
   const marks = [];
-  if (row.due && rule.type === "avoid") {
+  if (row.due && rule.type === "avoid" && periodOf(rule) === "day") {
     marks.push(mark(t("cleanDays", countOf(row.clean))));
     if (row.longestClean) marks.push(mark(`${t("kpi_longestClean")}: ${units(Math.round(row.longestClean), "day")}`));
-  } else if (row.due) marks.push(mark(t("doneOfDue", { done: num(row.done), due: num(row.due) })));
+  } else if (row.due) marks.push(mark(t(rule.type === "avoid" ? "cleanOfDue" : "doneOfDue", { done: num(row.done), due: num(row.due) })));
   else if (row.total && !isAmount(rule) && !isTracked(rule)) marks.push(mark(t("loggedTimes", countOf(row.total))));
   if (isAmount(rule) && row.total) marks.push(mark(`${num(row.total)} ${unitOf(rule)}`.trim()));
   if (isTracked(rule) && row.sessions) marks.push(...sessionFigures(row, was));
@@ -1978,6 +2009,7 @@ function habitKind(habit) {
   if (habit.type === "weekly") kind += ` · ${t("perWeek", { count: habit.target })}`;
   if (habit.type === "monthly") kind += ` · ${t("perMonth", { count: habit.target })}`;
   if (isAmount(habit)) kind += ` · ${t("perDayUnit", { count: num(habit.target), unit: unitOf(habit) })}`;
+  if (limited(habit)) kind += ` · ${limitText(habit)}`;
   if (isTracked(habit)) kind += ` · ${habit.minimum > 0 ? t("atLeastEach", { amount: amountText(habit, habit.minimum) }) : unitOf(habit) || habit.track === "time" ? t(`tracks_${habit.track}`, { unit: unitOf(habit) }) : t("tracks_amountPlain")}`;
   return kind;
 }
@@ -2605,6 +2637,7 @@ function ruleChanges(habit, patch) {
   if (changed("days", "every")) out.push(`${t("schedule")}: ${scheduleText(next)}`);
   if (changed("track")) out.push(`${t("trackLabel")}: ${t(`track_${next.track || "none"}`)}`);
   if (changed("minimum")) out.push(`${t("minimumLabel")}: ${num(next.minimum || 0)}`);
+  if (changed("limit", "per") && next.type === "avoid") out.push(`${t("limitLabel")}: ${limitText(next)}`);
   if (changed("combine")) out.push(`${t("combineLabel")}: ${t(`combine_${next.combine === "separate" ? "separate" : "add"}`)}`);
   return out;
 }
@@ -2712,6 +2745,34 @@ function moreOptions(habit, { patch, patchRule, get }) {
   return details;
 }
 
+function limitFields(habit, patch, patchRule) {
+  const limit = el("input", {
+    type: "number",
+    class: "num-input",
+    min: 0,
+    step: "any",
+    inputMode: "decimal",
+    value: habit.limit ?? 0,
+    "aria-label": t("limitLabel"),
+    "aria-describedby": `${habit.id}-limit-hint`,
+    "data-focus-key": `${habit.id}:limit`,
+    onchange: () => {
+      const n = Number(limit.value);
+      patchRule({ limit: n > 0 ? n : 0 });
+    },
+  });
+  const per = el(
+    "select",
+    { class: "pill-select", "aria-label": t("limitPeriod"), "data-focus-key": `${habit.id}:per`, onchange: () => patchRule({ per: per.value }) },
+    LIMIT_PERIODS.map((k) => el("option", { value: k, textContent: t(`limitPer_${k}`) })),
+  );
+  per.value = LIMIT_PERIODS.includes(habit.per) ? habit.per : "day";
+  return [
+    el("div", { class: "editor-row" }, [limit, unitInput(habit, patch), per]),
+    el("p", { class: "hint", id: `${habit.id}-limit-hint`, textContent: t("limitHint") }),
+  ];
+}
+
 function habitEditor(habit, { patch, patchRule, get, onName, draft = false }) {
   const errorId = `${habit.id}-name-error`;
   const showError = draft && ui.draftError;
@@ -2761,6 +2822,7 @@ function habitEditor(habit, { patch, patchRule, get, onName, draft = false }) {
     });
     goal.push(el("div", { class: "editor-row" }, [target, habit.type === "amount" ? unitInput(habit, patch) : null, el("span", { class: "meta-label", textContent: t(TARGET_AFTER[habit.type]) })]));
   }
+  if (habit.type === "avoid") goal.push(...limitFields(habit, patch, patchRule));
 
   const time = el("input", {
     type: "time",

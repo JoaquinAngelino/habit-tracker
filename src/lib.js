@@ -1,6 +1,8 @@
 export const TYPES = ["check", "weekly", "monthly", "amount", "timer", "avoid"];
 export const KINDS = ["do", "buy", "fix"];
 export const REPEATS = ["", "daily", "weekly", "monthly"];
+// An avoid habit's limit is judged over one of these.
+export const LIMIT_PERIODS = ["day", "week", "month"];
 
 const DAY = 86_400_000;
 const toUtc = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10));
@@ -57,6 +59,7 @@ function repairHabit(habit, log) {
     unit: optionalText,
     group: optionalText,
     groups: (v) => (isTextList(v) ? v : undefined),
+    limit: optional(isMeasure),
     measures: repairMeasures,
     ratio: repairRatio,
     time: optionalText,
@@ -71,7 +74,8 @@ function repairSteps(steps) {
   return out.length === steps.length && out.every((s, i) => s === steps[i]) ? steps : out;
 }
 
-const repairTask = (task) => repair(task, { title: textOr(""), due: (v) => (v === undefined ? v : dateOr("")(v)), steps: repairSteps });
+const optionalDate = (v) => (v === undefined ? v : dateOr("")(v));
+const repairTask = (task) => repair(task, { title: textOr(""), due: optionalDate, from: optionalDate, steps: repairSteps });
 
 const isMeasure = (n) => Number.isFinite(n) && n >= 0;
 
@@ -170,6 +174,7 @@ export const lifeStart = (habit) => later(habit.start, MIN_DATE);
 
 // The fields that decide whether a day is due and done.
 const ruleOf = (habit) => ({
+  ...(habit.type === "avoid" && { limit: habit.limit ?? 0, per: periodOf(habit) }),
   type: habit.type,
   target: habit.target ?? 1,
   days: habit.days ?? [],
@@ -193,6 +198,9 @@ function cleanEra(era) {
   out.track = typeof era.track === "string" ? era.track : "";
   out.minimum = Number.isFinite(era.minimum) && era.minimum >= 0 ? era.minimum : 0;
   out.combine = typeof era.combine === "string" ? era.combine : "add";
+  // Eras saved before limits existed allowed none.
+  out.limit = isMeasure(era.limit) ? era.limit : 0;
+  out.per = typeof era.per === "string" ? era.per : "day";
   return out;
 }
 
@@ -302,9 +310,9 @@ export function restoreOps(data, habit, today, newId) {
   return ops;
 }
 
-// For an avoid habit the logged value marks a slip, so an empty day is a good one.
+// An avoid habit logs how much there was; only going over its limit is a slip, so an empty day is a good one.
 export function isDone(habit, value) {
-  if (habit.type === "avoid") return !value;
+  if (habit.type === "avoid") return !(value > (habit.limit || 0));
   if (isAmount(habit)) return value >= (habit.target || 1);
   return value > 0;
 }
@@ -318,10 +326,13 @@ export const PERIODS = {
   year: { start: (d) => `${d.slice(0, 4)}-01-01`, next: (d) => addMonths(d, 12) },
 };
 
-const periodOf = (habit) => (habit.type === "weekly" ? "week" : habit.type === "monthly" ? "month" : "day");
+export function periodOf(habit) {
+  if (habit.type === "avoid") return habit.limit > 0 && LIMIT_PERIODS.includes(habit.per) ? habit.per : "day";
+  return habit.type === "weekly" ? "week" : habit.type === "monthly" ? "month" : "day";
+}
 
 // Weekly, monthly and plain daily habits can record how long or how much each session was.
-export const canTrack = (habit) => periodOf(habit) !== "day" || habit.type === "check";
+export const canTrack = (habit) => habit.type !== "avoid" && (periodOf(habit) !== "day" || habit.type === "check");
 export const isTracked = (habit) => canTrack(habit) && (habit.track === "time" || habit.track === "amount");
 
 // A session is its main amount, or `{ v, m }` when it also holds the habit's other measures by their id.
@@ -397,8 +408,16 @@ export const periodTarget = (data, habit, date) => {
   return targetIn(data, rule, first, full) || rule.target || 1;
 };
 
-// Whether a period from `start` to `end` met `rule`, and the day it did.
+// Whether a period from `start` to `end` met `rule`, and the day it did; an avoid habit's, the day it went over.
 function tally(data, rule, start, end, target) {
+  if (rule.type === "avoid") {
+    let sum = 0;
+    for (let d = start; d <= end; d = addDays(d, 1)) {
+      sum += entry(data, rule.id, d);
+      if (sum > (rule.limit || 0)) return { met: false, on: d };
+    }
+    return { met: true, on: end };
+  }
   if (periodOf(rule) === "day") return { met: isDone(rule, isTracked(rule) ? timesOn(data, rule, start) : entry(data, rule.id, start)), on: start };
   let sum = 0;
   for (let d = start; d <= end; d = addDays(d, 1)) {
@@ -408,31 +427,32 @@ function tally(data, rule, start, end, target) {
   return { met: false, on: end };
 }
 
-// Spans of days under one habit type, oldest first; the last one has no end.
+// Spans of days under one habit type and period, oldest first; the last one has no end.
 function typeRuns(habit) {
   const runs = [];
   let from = lifeStart(habit);
-  const add = (type, to) => {
-    if (runs.at(-1)?.type === type) runs.at(-1).to = to;
-    else runs.push({ type, from, to });
+  const add = (rule, to) => {
+    const unit = periodOf(rule);
+    if (runs.at(-1)?.type === rule.type && runs.at(-1).unit === unit) runs.at(-1).to = to;
+    else runs.push({ type: rule.type, unit, from, to });
   };
   for (const era of erasOf(habit)) {
     if (era.until < from) continue;
-    add(era.habit.type, era.until);
+    add(era.habit, era.until);
     from = addDays(era.until, 1);
   }
-  add(habit.type, null);
+  add(habit, null);
   return runs;
 }
 
 // Each period is judged by the rules of its last day, and counts `on` the day its target was met, else its last
-// day, at most `to`. A type change starts a new `run`, which owns the period holding the change; the old type
-// keeps that period's days before the change only if they had already met its target.
+// day, at most `to`. A change of type or period starts a new `run`, which owns the period holding the change; the
+// old one keeps that period's days before the change only if they had already met its target.
 export function periodsOf(data, habit, from, to) {
   const out = [];
   const runs = typeRuns(habit);
   runs.forEach((r, run) => {
-    const unit = periodOf(r);
+    const { unit } = r;
     const p = PERIODS[unit];
     const next = runs[run + 1];
     const lastStart = p.start(r.to && r.to < to ? r.to : to);
@@ -506,14 +526,14 @@ export function rate(data, habit, today, days) {
   return total ? hit / total : null;
 }
 
-// 0 = missed, 1–4 = how much got done, -1 = slipped (avoid habits), "off" = a day off, null = outside the habit's life.
+// 0 = missed, 1–4 = how much got done, -1 = slipped (avoid habits; 3 = some, within the limit), "off" = a day off, null = outside the habit's life.
 export function level(data, habit, date, today) {
   if (date > today || date < habit.start) return null;
   habit = habitAt(habit, date);
   const v = entry(data, habit.id, date);
   const logged = v || (isTracked(habit) && sessionsOn(data, habit.id, date).length);
   if (!logged && offOn(data, habit, date)) return "off";
-  if (habit.type === "avoid") return v ? -1 : 4;
+  if (habit.type === "avoid") return overOn(data, habit, date) ? -1 : v ? 3 : 4;
   if (isAmount(habit)) return v > 0 ? Math.min(4, Math.ceil((v / (habit.target || 1)) * 4)) : 0;
   // A session short of the minimum still shows, fainter.
   if (isTracked(habit) && logged && !timesOn(data, habit, date)) return 2;
@@ -535,8 +555,18 @@ export const isPeriodGoal = (goal) =>
 
 const MAX_WAIT = 365 * 100;
 
+// Whether an avoid habit is over its limit on `date`, counting its week or month up to that day.
+export function overOn(data, rule, date) {
+  let sum = 0;
+  for (let d = PERIODS[periodOf(rule)].start(date); d <= date; d = addDays(d, 1)) sum += entry(data, rule.id, d);
+  return sum > (rule.limit || 0);
+}
+
 // Whether `date` was done by `rule`, a tracked habit counting its sessions.
-export const doneOn = (data, rule, date) => isDone(rule, isTracked(rule) ? timesOn(data, rule, date) : entry(data, rule.id, date));
+export function doneOn(data, rule, date) {
+  if (rule.type === "avoid") return !overOn(data, rule, date);
+  return isDone(rule, isTracked(rule) ? timesOn(data, rule, date) : entry(data, rule.id, date));
+}
 
 export function goalProgress(data, goal, habit, today) {
   const end = goal.deadline < today ? goal.deadline : today;
@@ -544,7 +574,7 @@ export function goalProgress(data, goal, habit, today) {
   for (let d = later(goal.start, habit.start); d <= end; d = addDays(d, 1)) {
     const v = entry(data, habit.id, d);
     const rule = habitAt(habit, d);
-    done += periodOf(rule) !== "day" ? timesOn(data, rule, d) : isAmount(rule) ? v : doneOn(data, rule, d) ? 1 : 0;
+    done += periodOf(rule) !== "day" && rule.type !== "avoid" ? timesOn(data, rule, d) : isAmount(rule) ? v : doneOn(data, rule, d) ? 1 : 0;
   }
   const span = daysBetween(goal.start, goal.deadline) + 1;
   const elapsed = Math.min(span, Math.max(0, daysBetween(goal.start, today) + 1));
@@ -576,30 +606,59 @@ function upsert(list, item) {
 // Each keeps one value per habit per day; a session list is one value.
 const HABIT_DAY_MAPS = { log: "log", skip: "skips", note: "notes", session: "sessions" };
 
+const repeated = (date, repeat, k) => (repeat === "daily" ? addDays(date, k) : repeat === "weekly" ? addDays(date, 7 * k) : addMonths(date, k));
+
+// Repeats from `first` to the first date after both today and `current`.
+function repeatsAfter(first, current, repeat, today) {
+  const after = later(current || today, today);
+  for (let k = 1; ; k++) if (repeated(first, repeat, k) > after) return k;
+}
+
+// Repeats from `first` to `date`; the two dates of a task keep separate anchors, moved apart.
+function repeatsTo(first, date, repeat) {
+  let i = 0;
+  while (repeated(first, repeat, i) < date) i++;
+  return i;
+}
+
 // Next due date of a repeating task: the first one after both today and its due date. It is counted from
 // `anchor`, the first due date of the series, so a task due on the 31st comes back to the 31st after February.
 export function nextDue({ due, repeat, anchor }, today) {
-  const from = anchor || due || today;
-  const after = later(due || today, today);
-  for (let k = 1; ; k++) {
-    const d = repeat === "daily" ? addDays(from, k) : repeat === "weekly" ? addDays(from, 7 * k) : addMonths(from, k);
-    if (d > after) return d;
-  }
+  const first = anchor || due || today;
+  return repeated(first, repeat, repeatsAfter(first, due, repeat, today));
 }
 
+export const isUpcoming = (task, today) => !task.done && isIsoDate(task.from) && task.from > today;
+
 // Finishing a repeating task opens its next one, with the steps to do again. The done one remembers which.
+// Its due date comes next after today, or its start when it has no due date; the other date moves as many repeats,
+// so a window such as the 1st to the 10th stays that window. `fromAnchor` is the start of the series' first task.
 // The next one's ID comes from the series and its date, so two devices finishing the same task open the same one.
 export function completeTask(task, today, newId) {
   if (!task.repeat) return [{ t: "task", task: { ...task, done: today } }];
   const series = task.series || task.id;
-  const due = nextDue(task, today);
-  const next = { ...task, id: `${series}-${due}`, series, due, anchor: task.anchor || task.due || today, created: today };
+  const next = { ...task, series, created: today };
+  const fromAnchor = task.fromAnchor || task.from;
+  if (!task.due && isIsoDate(task.from)) {
+    next.from = repeated(fromAnchor, task.repeat, repeatsAfter(fromAnchor, task.from, task.repeat, today));
+    next.fromAnchor = fromAnchor;
+  } else {
+    const anchor = task.anchor || task.due || today;
+    const k = repeatsAfter(anchor, task.due, task.repeat, today);
+    Object.assign(next, { due: repeated(anchor, task.repeat, k), anchor });
+    const moved = k - repeatsTo(anchor, task.due, task.repeat);
+    if (isIsoDate(task.from)) Object.assign(next, { from: repeated(fromAnchor, task.repeat, repeatsTo(fromAnchor, task.from, task.repeat) + moved), fromAnchor });
+  }
+  next.id = `${series}-${next.due || next.from}`;
   if (task.steps) next.steps = task.steps.map((s) => ({ ...s, id: newId(), done: false }));
   return [{ t: "task", task: next }, { t: "task", task: { ...task, done: today, nextId: next.id } }];
 }
 
-// A repeating task moved to another day repeats from that day.
-export const rescheduled = (task, due) => (task.repeat ? { due, anchor: due } : { due });
+// A repeating task moved to another date repeats from it; its other date keeps its own day.
+export function rescheduled(task, dates) {
+  if (!task.repeat) return dates;
+  return { ...dates, ...("due" in dates && { anchor: dates.due }), ...("from" in dates && { fromAnchor: dates.from }) };
+}
 
 // Undoing takes back the task it opened, unless that one was finished meanwhile.
 export function reopenTask(task, tasks) {
@@ -757,10 +816,13 @@ export function queue(ops, op) {
   return last && key && opKey(last) === key ? [...ops.slice(0, -1), op] : [...ops, op];
 }
 
-// Open tasks by due date with undated ones last, done ones newest first.
-export function sortTasks(tasks) {
-  const byDue = (a, b) => (a.due || "~") < (b.due || "~") ? -1 : (a.due || "~") > (b.due || "~") ? 1 : 0;
-  const open = tasks.filter((x) => !x.done).sort(byDue);
+// Open tasks by due date, or start when they have none, with undated ones last; given `today`, those not started
+// yet apart, by start. Done ones newest first.
+export function sortTasks(tasks, today) {
+  const by = (key) => (a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+  const waiting = (x) => Boolean(today) && isUpcoming(x, today);
+  const open = tasks.filter((x) => !x.done && !waiting(x)).sort(by((x) => x.due || x.from || "~"));
+  const upcoming = tasks.filter(waiting).sort(by((x) => x.from));
   const done = tasks.filter((x) => x.done).sort((a, b) => (a.done < b.done ? 1 : a.done > b.done ? -1 : 0));
-  return { open, done };
+  return { open, upcoming, done };
 }

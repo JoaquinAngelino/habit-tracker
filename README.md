@@ -11,7 +11,7 @@ In English and Spanish (picked from the browser, switchable in **Settings**), li
 - **Monthly**: N times a month; the streak counts months that hit the target.
 - **Amount**: a number toward a daily target, like 8 glasses or 20 pages.
 - **Timer**: minutes toward a daily target. **Start** and **Stop** on **Today** add the time that passed, and it keeps running if the app is closed.
-- **Avoid**: log a slip when it happens; every other day counts as clean.
+- **Avoid**: log it when it happens. With no limit any of it is a slip; with one, such as 1 hour a day or 7 hours a week, only going over it is.
 
 For amounts, weekly and monthly habits, **+** and **−** log more than once a day. **Habits → Add habit** starts a new habit, kept as a draft until it has a name and is added; while the name is empty, a template fills in a common habit. Less used settings, like groups, the start date and sessions, sit under **More options**.
 
@@ -47,9 +47,9 @@ A goal counts done days (or the sum, for amounts) from the day it was set until 
 
 ## Tasks
 
-Things to do, buy or fix, with an optional due date. Tasks due today or overdue also show on **Today**.
+Things to do, buy or fix, with an optional start (**From**) and due date (**By**); the start can't be after the due date. A task whose start is still ahead waits under **Upcoming**. Started tasks with a date also show on **Today**: one due later shows from now, so a car to fix by the 20th is there until done.
 
-A task can have steps to check off, and can repeat daily, weekly or monthly: finishing it opens the next one, due on the first date after today counted from the first due date, so the 31st stays the 31st. Undoing takes the next one back.
+A task can have steps to check off, and can repeat daily, weekly or monthly: finishing it opens the next one, due on the first date after today counted from the first due date, so the 31st stays the 31st. Its start moves by as many repeats, so a bill to pay from the 1st to the 10th waits under **Upcoming** until the next 1st. A task with only a start repeats by its start. Undoing takes the next one back.
 
 ## Storage
 

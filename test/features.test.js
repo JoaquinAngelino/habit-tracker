@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyData, applyOp, replay, merge, normalize, streak, rate, isOff, isDone, level, addMonths, nextDue, completeTask, reopenTask, rescheduled, timerMinutes, recentLevels, queue, hasData, reminderTimes } from "../src/lib.js";
+import { emptyData, applyOp, replay, merge, normalize, streak, rate, isOff, isDone, level, addMonths, nextDue, completeTask, reopenTask, rescheduled, isUpcoming, sortTasks, timerMinutes, recentLevels, queue, hasData, reminderTimes } from "../src/lib.js";
 import { weekdayPattern, correlations, moodLinks, sharedProgress, SHARED_WEEKS } from "../src/insights.js";
 import { toIcs } from "../src/ics.js";
 import { parseCsv, fromCsv, fromJson, importFile } from "../src/importer.js";
@@ -177,8 +177,45 @@ test("two devices finishing the same repeating task open one next task", () => {
 
 test("moving a repeating task to another day repeats it from that day", () => {
   const task = { id: "a", repeat: "weekly", due: "2026-11-02", anchor: "2026-11-02", done: "" };
-  assert.equal(nextDue({ ...task, ...rescheduled(task, "2026-11-25") }, "2026-11-25"), "2026-12-02");
-  assert.deepEqual(rescheduled({ id: "b", due: "" }, TODAY), { due: TODAY });
+  assert.equal(nextDue({ ...task, ...rescheduled(task, { due: "2026-11-25" }) }, "2026-11-25"), "2026-12-02");
+  assert.deepEqual(rescheduled({ id: "b", due: "" }, { due: TODAY }), { due: TODAY });
+});
+
+test("a monthly task with a window opens the next one in the same window, waiting until it starts", () => {
+  const bills = { id: "b", title: "Pay bills", repeat: "monthly", from: "2026-11-01", due: "2026-11-10", done: "" };
+  const [{ task: next }] = completeTask(bills, "2026-11-05", () => "s");
+  assert.deepEqual([next.from, next.due, next.id], ["2026-12-01", "2026-12-10", "b-2026-12-10"]);
+  assert.ok(isUpcoming(next, "2026-11-05"));
+  assert.ok(!isUpcoming(next, "2026-12-01"));
+  const [{ task: late }] = completeTask({ ...bills, from: "2026-01-31", due: "2026-02-15" }, "2026-02-20", () => "s");
+  assert.deepEqual([late.from, late.due], ["2026-02-28", "2026-03-15"]);
+});
+
+test("a task with only a start repeats by its start", () => {
+  const task = { id: "c", title: "Clean gutters", repeat: "weekly", from: TODAY, due: "", done: "" };
+  const [{ task: next }] = completeTask(task, TODAY, () => "s");
+  assert.deepEqual([next.from, next.due, next.id], ["2026-12-01", "", "c-2026-12-01"]);
+});
+
+test("moving one date of a repeating task repeats it from there, and the other keeps its day", () => {
+  const task = { id: "a", repeat: "monthly", from: "2026-11-01", due: "2026-11-10", anchor: "2026-10-10", fromAnchor: "2026-10-01", done: "" };
+  assert.deepEqual(rescheduled(task, { from: "2026-11-03" }), { from: "2026-11-03", fromAnchor: "2026-11-03" });
+  const rent = { id: "r", repeat: "monthly", due: "2026-02-28", anchor: "2026-01-31", done: "" };
+  const [{ task: next }] = completeTask({ ...rent, ...rescheduled(rent, { from: "2026-02-20" }) }, "2026-02-25", () => "s");
+  assert.deepEqual([next.from, next.due], ["2026-03-20", "2026-03-31"]);
+});
+
+test("tasks not started yet are kept apart, by start", () => {
+  const tasks = [
+    { id: "a", due: "2026-12-20", done: "" },
+    { id: "b", from: "2026-12-05", done: "" },
+    { id: "c", from: "2026-11-30", due: "2026-12-10", done: "" },
+    { id: "d", from: "2026-11-01", done: "" },
+    { id: "e", done: "" },
+  ];
+  const { open, upcoming } = sortTasks(tasks, TODAY);
+  assert.deepEqual([open.map((x) => x.id), upcoming.map((x) => x.id)], [["d", "a", "e"], ["c", "b"]]);
+  assert.deepEqual(sortTasks(tasks).upcoming, []);
 });
 
 test("steps ticked on two devices both stay, and a removed one goes", () => {
@@ -259,13 +296,20 @@ test("the calendar file has a repeating event per habit and an all-day one per d
     { ...daily, id: "a", type: "avoid", name: "No sugar" },
     { ...daily, id: "w", type: "weekly", name: "Gym", target: 3 },
   ]);
-  data.tasks.push({ id: "t", title: "Pay rent", due: "2026-12-01", done: "" }, { id: "u", title: "No date", due: "", done: "" });
+  data.tasks.push(
+    { id: "t", title: "Pay rent", due: "2026-12-01", done: "" },
+    { id: "u", title: "No date", due: "", done: "" },
+    { id: "v", title: "Bills", from: "2026-12-01", due: "2026-12-10", done: "" },
+    { id: "x", title: "Gutters", from: "2026-12-05", done: "" },
+  );
   const ics = toIcs(data, new Date(Date.UTC(2026, 10, 24, 12)));
   assert.match(ics, /^BEGIN:VCALENDAR\r\n/);
   assert.match(ics, /DTSTART:20261102T073000\r\nDURATION:PT15M\r\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE/);
   assert.match(ics, /SUMMARY:Water\\; plants\\, all\r\nDTSTART;VALUE=DATE:20261101\r\nDTEND;VALUE=DATE:20261102\r\nRRULE:FREQ=DAILY;INTERVAL=3/);
   assert.match(ics, /SUMMARY:Gym\r\n[^]*?RRULE:FREQ=WEEKLY\r\n/);
   assert.match(ics, /UID:task-t@habit-tracker\r\nDTSTAMP:20261124T120000Z\r\nSUMMARY:Pay rent\r\nDTSTART;VALUE=DATE:20261201/);
+  assert.match(ics, /SUMMARY:Bills\r\nDTSTART;VALUE=DATE:20261201\r\nDTEND;VALUE=DATE:20261211/);
+  assert.match(ics, /SUMMARY:Gutters\r\nDTSTART;VALUE=DATE:20261205\r\nDTEND;VALUE=DATE:20261206/);
   assert.equal(ics.includes("No sugar") || ics.includes("No date"), false);
   assert.equal(ics.split("\r\n").every((line) => new TextEncoder().encode(line).length <= 75), true);
 });

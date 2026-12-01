@@ -65,6 +65,7 @@ export function habitFacts(data, habit, today) {
     due: new Uint8Array(n),
     done: new Uint8Array(n),
     avoid: new Uint8Array(n),
+    slips: new Uint8Array(n),
     pending: new Uint8Array(n),
     run: new Uint32Array(n),
     periodDue: new Uint8Array(n),
@@ -88,15 +89,19 @@ export function habitFacts(data, habit, today) {
   }
   for (const x of periodsOf(data, habit, start, end)) {
     const counts = countsTowardRate(x, today);
+    const avoid = x.rule.type === "avoid";
     if (x.unit !== "day") {
+      if (avoid) for (let d = later(x.start, start); d <= earlier(x.end, end); d = addDays(d, 1)) fact.avoid[daysBetween(start, d)] = 1;
       if (!counts) continue;
       const i = Math.max(0, daysBetween(start, earlier(x.on, end)));
       fact.periodDue[i]++;
       if (x.met) fact.periodDone[i]++;
+      else if (avoid) fact.slips[i]++;
       continue;
     }
     const i = daysBetween(start, x.start);
-    fact.avoid[i] = x.rule.type === "avoid" ? 1 : 0;
+    fact.avoid[i] = avoid ? 1 : 0;
+    if (avoid && !x.met) fact.slips[i] = 1;
     fact.run[i] = x.run;
     if (counts) {
       fact.due[i] = 1;
@@ -129,9 +134,8 @@ function habitFigures(fact, from, to) {
   let run = -1;
   for (let i = first; i <= last; i++) {
     const v = fact.values[i];
-    if (fact.avoid[i]) {
-      if (v) row.slips++;
-    } else if (v) {
+    row.slips += fact.slips[i];
+    if (!fact.avoid[i] && v) {
       row.daysLogged++;
       row.total += v;
       row.bestDay = Math.max(row.bestDay, v);

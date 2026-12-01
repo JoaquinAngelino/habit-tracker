@@ -1,5 +1,5 @@
 import { measureDefs, sessionsIn, measureStats, measure, rangeFor } from "./metrics.js";
-import { addDays, later, weekday, weekStart, isOff, periodsOf, countsTowardRate, streak, streakRecord, recentLevels, isIsoDate, MIN_DATE, entry, mean, timesOn, habitAt, isAmount, isDone, isTracked, sessionsOn } from "./lib.js";
+import { addDays, later, weekday, weekStart, isOff, periodsOf, countsTowardRate, streak, streakRecord, recentLevels, isIsoDate, MIN_DATE, entry, mean, timesOn, habitAt, isAmount, isDone, isTracked, sessionsOn, overOn } from "./lib.js";
 
 export const SHARED_WEEKS = 12;
 
@@ -8,7 +8,8 @@ const perDay = (habit) => habit.type !== "weekly" && habit.type !== "monthly";
 const correlatable = (habit) => perDay(habit) && habit.type !== "avoid";
 
 // Each day from `from` to `to` the habit was due, with whether it got done, by the rules rates use. For weekly
-// and monthly habits each day counts, done when logged that day. Days whose rules fail `keep` are left out.
+// and monthly habits each day counts, done when logged that day, or for an avoid habit when still within its limit.
+// Days whose rules fail `keep` are left out.
 export function dueDays(data, habit, from, to, today, keep = () => true) {
   const out = new Map();
   for (const x of periodsOf(data, habit, from, to)) {
@@ -18,7 +19,8 @@ export function dueDays(data, habit, from, to, today, keep = () => true) {
       continue;
     }
     for (let d = later(x.start, from); d <= x.end && d <= to; d = addDays(d, 1)) {
-      const done = timesOn(data, habitAt(habit, d), d) > 0;
+      const rule = habitAt(habit, d);
+      const done = rule.type === "avoid" ? !overOn(data, rule, d) : timesOn(data, rule, d) > 0;
       if (!done && (isOff(data, habit, d) || d === today)) continue;
       out.set(d, done);
     }

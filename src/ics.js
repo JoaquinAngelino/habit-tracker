@@ -57,7 +57,8 @@ function when(date, time) {
   return [`DTSTART:${compact(date)}T${time.replace(":", "")}00`, "DURATION:PT15M"];
 }
 
-// Habits as repeating events and open tasks with a due date as all-day ones. Avoid habits have nothing to schedule.
+// Habits as repeating events and open dated tasks as all-day ones, from their start to their due date. Avoid habits
+// have nothing to schedule.
 export function toIcs(data, now = new Date()) {
   const stamp = `${now.toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`;
   const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Habit Tracker//EN", "CALSCALE:GREGORIAN", "X-WR-CALNAME:Habit Tracker"];
@@ -67,8 +68,10 @@ export function toIcs(data, now = new Date()) {
     event(`habit-${idOf(habit.id)}`, habit.name.trim(), [...when(firstDay(habit), habit.time), `RRULE:${rule(habit)}`]);
   }
   for (const task of data.tasks) {
-    if (task.done || !isDate(task.due) || !task.title?.trim?.()) continue;
-    event(`task-${idOf(task.id)}`, task.title.trim(), when(task.due));
+    const first = isDate(task.from) ? task.from : task.due;
+    const last = isDate(task.due) && task.due >= first ? task.due : first;
+    if (task.done || !isDate(first) || !task.title?.trim?.()) continue;
+    event(`task-${idOf(task.id)}`, task.title.trim(), [`DTSTART;VALUE=DATE:${compact(first)}`, `DTEND;VALUE=DATE:${compact(addDays(last, 1))}`]);
   }
   lines.push("END:VCALENDAR");
   return `${lines.map(fold).join("\r\n")}\r\n`;

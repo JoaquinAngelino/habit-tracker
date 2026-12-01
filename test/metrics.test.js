@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyData, streak, rate, isOff, level, goalProgress, habitAt, withRules, rulesSince, changesRules, asksRuleChoice, lastDay, recentLevels, restoreOps, archiveOps, loggedBefore } from "../src/lib.js";
-import { correlations } from "../src/insights.js";
+import { correlations, weekdayPattern } from "../src/insights.js";
 import { toIcs } from "../src/ics.js";
 import { habitFacts, measure, rangeFor, comparisonRanges, compare, averageMeasure, bestRange, trendRanges, yearEarlier, habitExtremes, distribution, metricsCsv, periodAround, comparesFor, amountTotals } from "../src/metrics.js";
 
@@ -453,4 +453,33 @@ test("many eras resolve to the one covering each date", () => {
   assert.equal(habitAt(habit, "2025-01-02").target, 2);
   assert.equal(habitAt(habit, "2025-10-21").target, 50);
   assert.equal(habitAt(habit, "2025-10-22"), habit);
+});
+
+test("an avoid habit with a daily limit slips only on days over it", () => {
+  const tv = { ...daily, type: "avoid", limit: 1, unit: "h", start: "2026-11-20" };
+  const data = dataWith(tv, logOf("h", { "2026-11-20": 0.5, "2026-11-21": 1, "2026-11-22": 1.5 }));
+  assert.deepEqual(["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23"].map((d) => level(data, tv, d, TODAY)), [3, 3, -1, 4]);
+  assert.deepEqual(streak(data, tv, TODAY), { current: 2, best: 2, unit: "day" });
+  assert.equal(rate(data, tv, TODAY, 5), 0.8);
+  assert.equal(measureOf(data, [tv], "2026-11-20", TODAY).rows[0].slips, 1);
+});
+
+test("an avoid habit with a weekly limit slips the week from the day it went over", () => {
+  const tv = { ...daily, type: "avoid", limit: 7, per: "week", unit: "h", start: "2026-11-02" };
+  const data = dataWith(tv, logOf("h", { "2026-11-10": 4, "2026-11-12": 3, "2026-11-17": 5, "2026-11-19": 3, "2026-11-23": 2 }));
+  assert.deepEqual(streak(data, tv, TODAY), { current: 1, best: 2, unit: "week" });
+  assert.deepEqual(["2026-11-17", "2026-11-19", "2026-11-20", "2026-11-23"].map((d) => level(data, tv, d, TODAY)), [3, -1, -1, 3]);
+  assert.deepEqual(weekdayPattern(data, tv, "2026-11-22", 7), [1, 1, 1, 0, 0, 0, null]);
+  const row = measureOf(data, [tv], "2026-11-02", TODAY).rows[0];
+  assert.deepEqual([row.due, row.done, row.slips, row.total], [4, 3, 1, 0]);
+  assert.equal(streak(data, { ...tv, limit: 0 }, TODAY).unit, "day");
+});
+
+test("a limit set from today leaves earlier slips as they were", () => {
+  const tv = { ...daily, type: "avoid" };
+  const data = dataWith(tv, logOf("h", { "2026-11-10": 1, [TODAY]: 1 }));
+  const limited = withRules(tv, { limit: 2 }, TODAY, "today");
+  assert.ok(changesRules(tv, { limit: 2 }));
+  assert.equal(habitAt(limited, "2026-11-10").limit, 0);
+  assert.deepEqual([level(data, limited, "2026-11-10", TODAY), level(data, limited, TODAY, TODAY)], [-1, 3]);
 });
