@@ -660,6 +660,27 @@ export function rescheduled(task, dates) {
   return { ...dates, ...("due" in dates && { anchor: dates.due }), ...("from" in dates && { fromAnchor: dates.from }) };
 }
 
+const DAYS_OF_MONTH = 31;
+export const dayOfMonth = (iso) => (isIsoDate(iso) ? +iso.slice(8, 10) : "");
+
+// A monthly task set by days of the month, such as the 1st to the 5th: the dates of its first window not over
+// on `today`. A start day after the due day is in the month before. Each anchor is a date that has its day,
+// so the 31st set in a shorter month stays the 31st.
+export function monthlyDates(fromDay, dueDay, today) {
+  const valid = (day) => (Number.isInteger(day) && day >= 1 && day <= DAYS_OF_MONTH ? day : 0);
+  const at = (day, k) => addMonths(`${today.slice(0, 7)}-${String(day).padStart(2, "0")}`, k);
+  const anchored = (day, k) => {
+    while (dayOfMonth(at(day, k)) !== day) k--;
+    return at(day, k);
+  };
+  const [f, d] = [valid(fromDay), valid(dueDay)];
+  const last = d || f;
+  if (!last) return { from: "", fromAnchor: "", due: "", anchor: "" };
+  const k = at(last, 0) < today ? 1 : 0;
+  const fk = f > d && d ? k - 1 : k;
+  return { from: f ? at(f, fk) : "", fromAnchor: f ? anchored(f, fk) : "", due: d ? at(d, k) : "", anchor: d ? anchored(d, k) : "" };
+}
+
 // Undoing takes back the task it opened, unless that one was finished meanwhile.
 export function reopenTask(task, tasks) {
   const { nextId, ...rest } = task;

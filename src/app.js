@@ -1,5 +1,5 @@
 import { $, el, icon, iconButton, mark, signedMark, lane, toast, confirmDialog, heatmap as heatmapGrid, heatmapLegend, lineChart, columnChart } from "./ui.js";
-import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, loggedBefore, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget, periodOf, overOn, LIMIT_PERIODS, isUpcoming } from "./lib.js";
+import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, monthlyDates, dayOfMonth, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, loggedBefore, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget, periodOf, overOn, LIMIT_PERIODS, isUpcoming } from "./lib.js";
 import { weekdayPattern, correlations, moodLinks, sharedProgress, tagEffects, tagCounts, records, newRecords, weekSummary, eventsIn } from "./insights.js";
 import { UNITS, AVERAGE_OF, KPIS, GLOBAL_KPIS, LOWER_BETTER, RUN_KPIS, amountTotals, comparesFor, kpiValue, rangeFor, compare, habitFacts, measure, rangesWithData, trendRanges, yearEarlier, habitExtremes, distribution, pastRanges, metricsCsv, dailyScores, monthlyRates, forecast, periodGoal, comparisonRanges, measureDefs, sessionsIn, measureStats, improvement, rateIn } from "./metrics.js";
 import { toIcs } from "./ics.js";
@@ -451,6 +451,23 @@ function taskRow(task) {
     "data-focus-key": `${task.id}:due`,
     onchange: () => setTaskDates(task, { due: due.value }),
   });
+  // A monthly task is set by days of the month instead of dates.
+  const byDay = task.repeat === "monthly" && !task.done;
+  const dayInput = (key, anchor) =>
+    el("input", {
+      class: "num-input",
+      type: "number",
+      min: 1,
+      max: 31,
+      step: 1,
+      inputMode: "numeric",
+      value: dayOfMonth(anchor),
+      "aria-label": t(key),
+      "data-focus-key": `${task.id}:${key}`,
+      onchange: () => patchTask(task.id, monthlyDates(Number(fromDay.value), Number(dueDay.value), today())),
+    });
+  const fromDay = dayInput("fromDay", task.fromAnchor || task.from);
+  const dueDay = dayInput("dueDay", task.anchor || task.due);
   const repeat = el(
     "select",
     { class: "pill-select", "aria-label": t("taskRepeat"), "data-focus-key": `${task.id}:repeat`, onchange: () => patchTask(task.id, { repeat: repeat.value }) },
@@ -466,8 +483,8 @@ function taskRow(task) {
       title,
       el("div", { class: "item-meta" }, [
         kind,
-        el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("from") }), from]),
-        el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("due") }), due]),
+        el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t(byDay ? "fromDay" : "from") }), byDay ? fromDay : from]),
+        el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t(byDay ? "dueDay" : "due") }), byDay ? dueDay : due]),
         fromMark(task),
         dueMark(task),
         task.done ? null : repeat,

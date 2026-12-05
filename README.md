@@ -49,7 +49,7 @@ A goal counts done days (or the sum, for amounts) from the day it was set until 
 
 Things to do, buy or fix, with an optional start (**From**) and due date (**By**); the start can't be after the due date. A task whose start is still ahead waits under **Upcoming**. Started tasks with a date also show on **Today**: one due later shows from now, so a car to fix by the 20th is there until done.
 
-A task can have steps to check off, and can repeat daily, weekly or monthly: finishing it opens the next one, due on the first date after today counted from the first due date, so the 31st stays the 31st. Its start moves by as many repeats, so a bill to pay from the 1st to the 10th waits under **Upcoming** until the next 1st. A task with only a start repeats by its start. Undoing takes the next one back.
+A task can have steps to check off, and can repeat daily, weekly or monthly: finishing it opens the next one, due on the first date after today counted from the first due date, so the 31st stays the 31st. Its start moves by as many repeats, so a bill to pay from the 1st to the 10th waits under **Upcoming** until the next 1st. A task with only a start repeats by its start. A monthly task is set by days of the month instead of dates: **From day** 1, **By day** 5 is the 1st to the 5th of every month, starting with the first such window that is not over. Undoing takes the next one back.
 
 ## Storage
 

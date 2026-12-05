@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyData, applyOp, replay, merge, normalize, streak, rate, isOff, isDone, level, addMonths, nextDue, completeTask, reopenTask, rescheduled, isUpcoming, sortTasks, timerMinutes, recentLevels, queue, hasData, reminderTimes } from "../src/lib.js";
+import { emptyData, applyOp, replay, merge, normalize, streak, rate, isOff, isDone, level, addMonths, nextDue, completeTask, monthlyDates, reopenTask, rescheduled, isUpcoming, sortTasks, timerMinutes, recentLevels, queue, hasData, reminderTimes } from "../src/lib.js";
 import { weekdayPattern, correlations, moodLinks, sharedProgress, SHARED_WEEKS } from "../src/insights.js";
 import { toIcs } from "../src/ics.js";
 import { parseCsv, fromCsv, fromJson, importFile } from "../src/importer.js";
@@ -173,6 +173,22 @@ test("two devices finishing the same repeating task open one next task", () => {
   const task = { id: "a", title: "x", repeat: "weekly", due: TODAY, done: "" };
   const out = replay({ ...emptyData(), tasks: [task] }, [...completeTask(task, TODAY, () => "p"), ...completeTask(task, TODAY, () => "q")]);
   assert.deepEqual(out.tasks.filter((x) => !x.done).map((x) => x.due), ["2026-12-01"]);
+});
+
+test("a monthly task set by days of the month gets its first window that is not over", () => {
+  assert.deepEqual(monthlyDates(1, 5, "2026-12-05"), { from: "2026-12-01", fromAnchor: "2026-12-01", due: "2026-12-05", anchor: "2026-12-05" });
+  assert.deepEqual(monthlyDates(1, 5, "2026-12-06"), { from: "2027-01-01", fromAnchor: "2027-01-01", due: "2027-01-05", anchor: "2027-01-05" });
+  assert.deepEqual(monthlyDates(28, 3, "2026-12-10"), { from: "2026-12-28", fromAnchor: "2026-12-28", due: "2027-01-03", anchor: "2027-01-03" });
+  assert.deepEqual(monthlyDates(0, 31, "2027-02-10"), { from: "", fromAnchor: "", due: "2027-02-28", anchor: "2027-01-31" });
+  assert.deepEqual(monthlyDates(10, NaN, "2026-12-11"), { from: "2027-01-10", fromAnchor: "2027-01-10", due: "", anchor: "" });
+  assert.deepEqual(monthlyDates(0, 0, TODAY), { from: "", fromAnchor: "", due: "", anchor: "" });
+
+  let task = { id: "a", title: "Rent", repeat: "monthly", done: "", ...monthlyDates(1, 5, "2026-12-03") };
+  [{ task }] = completeTask(task, "2026-12-03", () => "x");
+  assert.deepEqual([task.from, task.due], ["2027-01-01", "2027-01-05"]);
+  task = { id: "b", title: "Report", repeat: "monthly", done: "", ...monthlyDates(0, 31, "2027-02-10") };
+  [{ task }] = completeTask(task, "2027-02-20", () => "x");
+  assert.equal(task.due, "2027-03-31");
 });
 
 test("moving a repeating task to another day repeats it from that day", () => {
