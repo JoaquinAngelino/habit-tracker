@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyData, applyOp, replay, merge, normalize, streak, rate, isOff, isDone, level, addMonths, nextDue, completeTask, monthlyDates, weeklyDates, reopenTask, rescheduled, isUpcoming, sortTasks, timerMinutes, recentLevels, queue, hasData, reminderTimes } from "../src/lib.js";
+import { emptyData, applyOp, replay, merge, normalize, streak, rate, isOff, isDone, level, addMonths, nextDue, completeTask, monthlyDates, repeating, weeklyDates, reopenTask, rescheduled, isUpcoming, sortTasks, timerMinutes, recentLevels, queue, hasData, reminderTimes } from "../src/lib.js";
 import { weekdayPattern, correlations, moodLinks, sharedProgress, SHARED_WEEKS } from "../src/insights.js";
 import { toIcs } from "../src/ics.js";
 import { parseCsv, fromCsv, fromJson, importFile } from "../src/importer.js";
@@ -203,6 +203,14 @@ test("a weekly task set by weekdays gets its first window that is not over", () 
   let task = { id: "a", title: "Report", repeat: "weekly", done: "", ...weeklyDates(0, 4, "2026-12-09") };
   [{ task }] = completeTask(task, "2026-12-10", () => "x");
   assert.deepEqual([task.from, task.due], ["2026-12-14", "2026-12-18"]);
+});
+
+test("a task made daily loses its start date", () => {
+  const task = { id: "a", repeat: "weekly", from: "2026-12-07", fromAnchor: "2026-12-07", due: "2026-12-11", anchor: "2026-12-11", done: "" };
+  assert.deepEqual(repeating(task, "daily"), { repeat: "daily", from: "", fromAnchor: "" });
+  assert.deepEqual(repeating({ id: "b", from: "2026-12-07", due: "", done: "" }, "daily"), { repeat: "daily", from: "", fromAnchor: "", due: "2026-12-07", anchor: "2026-12-07" });
+  assert.deepEqual(repeating({ id: "c", due: "2026-12-07", done: "" }, "daily"), { repeat: "daily" });
+  assert.deepEqual(repeating(task, "monthly"), { repeat: "monthly" });
 });
 
 test("moving a repeating task to another day repeats it from that day", () => {

@@ -681,6 +681,12 @@ export function monthlyDates(fromDay, dueDay, today) {
   return { from: f ? at(f, fk) : "", fromAnchor: f ? anchored(f, fk) : "", due: d ? at(d, k) : "", anchor: d ? anchored(d, k) : "" };
 }
 
+// A daily task has no start date: one it had becomes its due date when it has none.
+export function repeating(task, repeat) {
+  if (repeat !== "daily" || !task.from) return { repeat };
+  return { repeat, from: "", fromAnchor: "", ...(!task.due && { due: task.from, anchor: task.from }) };
+}
+
 // A weekly task set by weekdays, Monday first, such as Monday to Friday: the dates of its first window not over
 // on `today`. The start is the last such weekday up to the due date.
 export function weeklyDates(fromDay, dueDay, today) {
