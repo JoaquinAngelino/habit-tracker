@@ -681,6 +681,16 @@ export function monthlyDates(fromDay, dueDay, today) {
   return { from: f ? at(f, fk) : "", fromAnchor: f ? anchored(f, fk) : "", due: d ? at(d, k) : "", anchor: d ? anchored(d, k) : "" };
 }
 
+// A weekly task set by weekdays, Monday first, such as Monday to Friday: the dates of its first window not over
+// on `today`. The start is the last such weekday up to the due date.
+export function weeklyDates(fromDay, dueDay, today) {
+  const valid = (day) => Number.isInteger(day) && day >= 0 && day < 7;
+  const next = (day) => addDays(today, (day - weekday(today) + 7) % 7);
+  const due = valid(dueDay) ? next(dueDay) : "";
+  const from = !valid(fromDay) ? "" : due ? addDays(due, -((dueDay - fromDay + 7) % 7)) : next(fromDay);
+  return { from, fromAnchor: from, due, anchor: due };
+}
+
 // Undoing takes back the task it opened, unless that one was finished meanwhile.
 export function reopenTask(task, tasks) {
   const { nextId, ...rest } = task;
