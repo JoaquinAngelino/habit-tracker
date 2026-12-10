@@ -75,7 +75,17 @@ function repairSteps(steps) {
 }
 
 const optionalDate = (v) => (v === undefined ? v : dateOr("")(v));
-const repairTask = (task) => repair(task, { title: textOr(""), due: optionalDate, from: optionalDate, steps: repairSteps });
+const repairTask = (task) =>
+  repair(task, {
+    title: textOr(""),
+    due: optionalDate,
+    from: optionalDate,
+    steps: repairSteps,
+    priority: optionalText,
+    time: optionalText,
+    habitId: optionalText,
+    labels: (v) => (isTextList(v) ? v : undefined),
+  });
 
 const isMeasure = (n) => Number.isFinite(n) && n >= 0;
 
@@ -705,21 +715,71 @@ export function reopenTask(task, tasks) {
 }
 
 const EVERY_DAY = 127;
+const ALL_WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];
+const isTime = (v) => typeof v === "string" && /^\d{2}:\d{2}$/.test(v);
 
-// Each habit's time of day as a minute of the UTC day, with the UTC weekdays it is due on as bits, Sunday first;
-// a plain minute means every day. Offsets shift with daylight saving, so these are sent again on each visit.
-export function reminderTimes(habits, now = new Date()) {
+// The day an open task with a time reminds on: its due date, or its start when it has none.
+const taskRemindDate = (task) => (!task.done && isTime(task.time) && (isIsoDate(task.due) ? task.due : isIsoDate(task.from) ? task.from : "")) || "";
+
+// Each time of day to remind at as a minute of the UTC day, with its UTC weekdays as bits, Sunday first; a plain
+// minute means every day. They come from habits, from open tasks on the weekday they are due, and from `nudge`,
+// the evening check. Offsets shift with daylight saving, so these are sent again on each visit.
+export function reminderTimes(habits, now = new Date(), { tasks = [], nudge = "" } = {}) {
   const at = new Map();
-  for (const habit of habits) {
-    if (!habit.time) continue;
-    const local = new Date(now.getFullYear(), now.getMonth(), now.getDate(), +habit.time.slice(0, 2), +habit.time.slice(3, 5));
+  const add = (time, weekdays) => {
+    const local = new Date(now.getFullYear(), now.getMonth(), now.getDate(), +time.slice(0, 2), +time.slice(3, 5));
     const minute = local.getUTCHours() * 60 + local.getUTCMinutes();
     const shift = local.getUTCDay() - local.getDay() + 7;
-    const weekdays = canSchedule(habit) && !(habit.every > 1) && habit.days?.length ? habit.days : [0, 1, 2, 3, 4, 5, 6];
     const days = weekdays.reduce((bits, d) => bits | (1 << ((d + 1 + shift) % 7)), 0);
     at.set(minute, (at.get(minute) ?? 0) | days);
+  };
+  for (const habit of habits) {
+    if (habit.time) add(habit.time, canSchedule(habit) && !(habit.every > 1) && habit.days?.length ? habit.days : ALL_WEEKDAYS);
   }
+  for (const task of tasks) {
+    const date = taskRemindDate(task);
+    if (date) add(task.time, task.repeat === "daily" ? ALL_WEEKDAYS : [weekday(date)]);
+  }
+  if (isTime(nudge)) add(nudge, ALL_WEEKDAYS);
   return [...at].sort((a, b) => a[0] - b[0]).map(([minute, days]) => (days === EVERY_DAY ? minute : [minute, days]));
+}
+
+export const REMINDER_DAYS = 14;
+
+// Whether a habit still has something to do on `date`: due and, on `today`, not done yet. Days ahead count as
+// not done. A weekly or monthly habit is open until its target is met.
+function openOn(data, habit, date, today) {
+  if (habit.start > date || isOff(data, habit, date)) return false;
+  if (periodOf(habit) !== "day" && habit.type !== "avoid") return periodCount(data, habit, date) < periodTarget(data, habit, date);
+  return date > today || !doneOn(data, habit, date);
+}
+
+// What each reminder of the coming days is about, worked out ahead because the service worker that shows them
+// cannot read the data: habits at their time, tasks at theirs on the day they are due, and at `nudge` whatever
+// is still open that day. `atRisk` are the open habits with a streak to lose, known only for today.
+export function reminderPlan(data, today, { days = REMINDER_DAYS, nudge = "", streakOf = () => 0 } = {}) {
+  const habits = data.habits.filter((h) => TYPES.includes(h.type) && !h.archived);
+  const tasks = (data.tasks ?? []).filter((x) => !x.done);
+  const items = [];
+  for (let i = 0; i < days; i++) {
+    const date = addDays(today, i);
+    // An avoid habit has nothing to finish, so its time is a warning for as long as it is not on a break.
+    const due = habits.filter((h) => (h.type === "avoid" ? h.start <= date && !isOff(data, h, date) : openOn(data, h, date, today)));
+    const byTime = new Map();
+    for (const h of due) if (isTime(h.time)) byTime.set(h.time, [...(byTime.get(h.time) ?? []), h]);
+    for (const [time, list] of byTime) items.push({ date, time, kind: "habit", habits: list });
+    const timed = new Map();
+    for (const x of tasks) if (taskRemindDate(x) === date) timed.set(x.time, [...(timed.get(x.time) ?? []), x]);
+    for (const [time, list] of timed) items.push({ date, time, kind: "task", tasks: list });
+    if (!isTime(nudge)) continue;
+    // Only the last day of a week or month puts its habit at stake.
+    const open = due.filter((h) => h.type !== "avoid" && (periodOf(h) === "day" || addDays(PERIODS[periodOf(h)].next(PERIODS[periodOf(h)].start(date)), -1) === date));
+    const dueTasks = tasks.filter((x) => isIsoDate(x.due) && (x.due === date || (i === 0 && x.due < date)));
+    if (!open.length && !dueTasks.length) continue;
+    const atRisk = i === 0 ? open.map((h) => ({ habit: h, streak: streakOf(h) })).filter((x) => x.streak > 0) : [];
+    items.push({ date, time: nudge, kind: "nudge", habits: open, tasks: dueTasks, atRisk });
+  }
+  return { until: addDays(today, days - 1), items };
 }
 
 const MAX_TIMER_MINUTES = 24 * 60;
@@ -853,13 +913,84 @@ export function queue(ops, op) {
   return last && key && opKey(last) === key ? [...ops.slice(0, -1), op] : [...ops, op];
 }
 
-// Open tasks by due date, or start when they have none, with undated ones last; given `today`, those not started
-// yet apart, by start. Done ones newest first.
+export const PRIORITIES = ["high", "", "low"];
+const priorityRank = (task) => (task.priority === "high" ? 0 : task.priority === "low" ? 2 : 1);
+
+// A task's labels, trimmed, without repeats.
+export const labelsOf = (task) => [...new Set((task.labels ?? []).map((x) => x.trim()).filter(Boolean))];
+export const parseLabels = (text) => labelsOf({ labels: text.split(",") });
+
+// Open tasks by priority, then by due date, or start when they have none, with undated ones last; given `today`,
+// those not started yet apart, by start. Done ones newest first.
 export function sortTasks(tasks, today) {
   const by = (key) => (a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
   const waiting = (x) => Boolean(today) && isUpcoming(x, today);
-  const open = tasks.filter((x) => !x.done && !waiting(x)).sort(by((x) => x.due || x.from || "~"));
+  const open = tasks.filter((x) => !x.done && !waiting(x)).sort(by((x) => `${priorityRank(x)}${x.due || x.from || "~"}`));
   const upcoming = tasks.filter(waiting).sort(by((x) => x.from));
   const done = tasks.filter((x) => x.done).sort((a, b) => (a.done < b.done ? 1 : a.done > b.done ? -1 : 0));
   return { open, upcoming, done };
+}
+
+// Units that convert into each other, by family, each as a multiple of the family's smallest common one.
+const UNIT_FAMILIES = [
+  [[1, "s sec secs second seconds seg segundo segundos"], [60, "min mins minute minutes minuto minutos"], [3600, "h hr hrs hour hours hora horas"]],
+  [
+    [0.001, "mm"],
+    [0.01, "cm"],
+    [1, "m meter meters metre metres metro metros"],
+    [1000, "km kilometer kilometers kilometre kilometres kilometro kilometros kilómetro kilómetros"],
+    [1609.344, "mi mile miles milla millas"],
+    [0.3048, "ft foot feet pie pies"],
+    [0.9144, "yd yard yards yarda yardas"],
+  ],
+  [[1, "ml"], [10, "cl"], [1000, "l liter liters litre litres litro litros"], [29.5735, "floz"], [236.588, "cup cups taza tazas"]],
+  [[0.001, "mg"], [1, "g gram grams gramo gramos"], [1000, "kg kilo kilos kilogram kilograms kilogramo kilogramos"], [453.592, "lb lbs pound pounds libra libras"], [28.3495, "oz ounce ounces onza onzas"]],
+];
+const UNIT_AT = new Map(UNIT_FAMILIES.flatMap((family, i) => family.flatMap(([size, names]) => names.split(" ").map((name) => [name, [i, size]]))));
+const knownUnit = (unit) => UNIT_AT.get(String(unit ?? "").toLowerCase().replace(/[.\s]/g, ""));
+
+// What an amount in `from` is multiplied by to read in `to`, or null when the two do not convert.
+export function unitFactor(from, to) {
+  const [a, b] = [knownUnit(from), knownUnit(to)];
+  return a && b && a[0] === b[0] && a[1] !== b[1] ? a[1] / b[1] : null;
+}
+
+const scaled = (v, factor) => Math.round(v * factor * 1e6) / 1e6;
+
+// Where a rule keeps amounts in the habit's unit: each day's entry, each session, or nowhere.
+const unitUse = (rule) =>
+  rule.type === "amount" || (rule.type === "avoid" && rule.limit > 0) ? "day" : isTracked(rule) && rule.track === "amount" ? "session" : null;
+
+function scaledRule(rule, factor) {
+  const use = unitUse(rule);
+  if (use === "session") return rule.minimum > 0 ? { minimum: scaled(rule.minimum, factor) } : {};
+  if (use !== "day") return {};
+  return rule.type === "avoid" ? { limit: scaled(rule.limit, factor) } : Number.isFinite(rule.target) ? { target: scaled(rule.target, factor) } : {};
+}
+
+// The edits that move a habit to `unit`: what it logged, its target, limit and minimum, those of its earlier
+// rules, and the targets of its goals are all multiplied by `factor`. Days logged under rules that counted
+// times, not amounts, stay as they are.
+export function convertUnitOps(data, habit, unit, factor) {
+  const next = { ...habit, unit, ...scaledRule(habit, factor) };
+  if (Array.isArray(habit.past)) {
+    next.past = habit.past.map((era) => {
+      const clean = cleanEra(era);
+      return clean ? { ...era, ...scaledRule({ ...habit, ...clean }, factor) } : era;
+    });
+  }
+  const ops = [{ t: "habit", habit: next }];
+  for (const [date, day] of Object.entries(data.log ?? {})) {
+    if (day[habit.id] && unitUse(habitAt(habit, date)) === "day") ops.push({ t: "log", date, id: habit.id, v: scaled(day[habit.id], factor) });
+  }
+  for (const [date, day] of Object.entries(data.sessions ?? {})) {
+    if (!day[habit.id] || unitUse(habitAt(habit, date)) !== "session") continue;
+    ops.push({ t: "session", date, id: habit.id, v: day[habit.id].map((s) => (typeof s === "number" ? scaled(s, factor) : { ...s, v: scaled(s.v, factor) })) });
+  }
+  if (habit.type === "amount") {
+    for (const goal of data.goals ?? []) {
+      if (goal.habitId === habit.id && !isPeriodGoal(goal) && goal.target > 0) ops.push({ t: "goal", goal: { ...goal, target: scaled(goal.target, factor) } });
+    }
+  }
+  return ops;
 }

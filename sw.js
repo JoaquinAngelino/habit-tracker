@@ -91,12 +91,40 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
+const SETTINGS = "habit-tracker-settings";
+// A push held back by a sleeping phone still says what it came for, up to this many minutes late.
+const LATE_MINUTES = 120;
+const minuteOf = (time) => +time.slice(0, 2) * 60 + +time.slice(3, 5);
+const two = (n) => String(n).padStart(2, "0");
+
+const readJson = async (cache, key) => (await (await cache.match(key))?.json().catch(() => null)) ?? null;
+
+// What to say now, from the reminders the app wrote out for the coming days: those of today whose time has come
+// and that were not shown yet. Null once the app has not been opened for longer than it planned.
+async function dueTexts(cache, saved, now) {
+  const date = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+  if (!Array.isArray(saved.items) || !(saved.until >= date)) return null;
+  const minute = now.getHours() * 60 + now.getMinutes();
+  const seen = await readJson(cache, "shown");
+  const shown = seen?.date === date ? seen.times : [];
+  const due = saved.items.filter((x) => x.date === date && minuteOf(x.time) <= minute + 1 && minuteOf(x.time) > minute - LATE_MINUTES && !shown.includes(x.time));
+  await cache.put("shown", new Response(JSON.stringify({ date, times: [...shown, ...due.map((x) => x.time)] })));
+  return due.map((x) => x.text);
+}
+
 // A reminder arrives with no text, so the server never holds any. The app leaves the wording where this can read it.
 async function remind() {
-  const saved = await (await caches.open("habit-tracker-settings")).match("notification");
-  const { title, body } = (await saved?.json().catch(() => null)) ?? { title: "Habit Tracker", body: "Time for your habits." };
-  return self.registration.showNotification(title, {
-    body,
+  const cache = await caches.open(SETTINGS);
+  const saved = (await readJson(cache, "notification")) ?? { title: "Habit Tracker", body: "Time for your habits." };
+  const texts = await dueTexts(cache, saved, new Date());
+  if (texts && !texts.length) {
+    // Browsers want a notification for every push; with nothing left to remind of, it is taken back at once.
+    await self.registration.showNotification(saved.title, { tag: "habits-none", silent: true });
+    for (const shown of await self.registration.getNotifications({ tag: "habits-none" })) shown.close();
+    return;
+  }
+  return self.registration.showNotification(saved.title, {
+    body: texts ? texts.join("\n") : saved.body,
     icon: "icons/icon-192.png",
     tag: "habits",
   });

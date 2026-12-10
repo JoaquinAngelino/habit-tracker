@@ -1,5 +1,5 @@
 import { $, el, icon, iconButton, mark, signedMark, lane, toast, confirmDialog, heatmap as heatmapGrid, heatmapLegend, lineChart, columnChart } from "./ui.js";
-import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, monthlyDates, repeating, weeklyDates, weekday, dayOfMonth, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, loggedBefore, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget, periodOf, overOn, LIMIT_PERIODS, isUpcoming } from "./lib.js";
+import { TYPES, KINDS, REPEATS, sortTasks, localIso, addDays, weekStart, uid, entry, note, isDone, isAmount, periodCount, streak, rate, recentLevels, goalProgress, canSchedule, isSkipped, isOnBreak, isOff, completeTask, monthlyDates, repeating, weeklyDates, weekday, dayOfMonth, reopenTask, rescheduled, timerMinutes, reminderTimes, habitAt, archiveOps, restoreOps, MIN_DATE, withRules, changesRules, asksRuleChoice, loggedBefore, hasPastRules, rulesSince, isDatedGoal, isPeriodGoal, GOAL_UNITS, groupsOf, daysBetween, isTracked, canTrack, sessionsOn, sessionItems, sessionValue, measureOf, countSessions, handAdded, recountOps, doneOn, isIsoDate, validRatio, ALL_HABITS, timesOn, periodTarget, periodOf, overOn, LIMIT_PERIODS, isUpcoming, unitFactor, convertUnitOps, reminderPlan, PRIORITIES, labelsOf, parseLabels } from "./lib.js";
 import { weekdayPattern, correlations, moodLinks, sharedProgress, tagEffects, tagCounts, records, newRecords, weekSummary, eventsIn } from "./insights.js";
 import { UNITS, AVERAGE_OF, KPIS, GLOBAL_KPIS, LOWER_BETTER, RUN_KPIS, amountTotals, comparesFor, kpiValue, rangeFor, compare, habitFacts, measure, rangesWithData, trendRanges, yearEarlier, habitExtremes, distribution, pastRanges, metricsCsv, dailyScores, monthlyRates, forecast, periodGoal, comparisonRanges, measureDefs, sessionsIn, measureStats, improvement, rateIn } from "./metrics.js";
 import { toIcs } from "./ics.js";
@@ -257,8 +257,23 @@ function setLog(habit, date, value) {
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) navigator.vibrate?.(10);
   }
   const commit = () => store.commit({ t: "log", date, id: habit.id, v });
+  if (limited(rule)) {
+    const before = periodCount(data(), habit, date);
+    const after = before - entry(data(), habit.id, date) + v;
+    commit();
+    return warnLimit(habit, rule, before, after);
+  }
   if (v > entry(data(), habit.id, date)) toastRecord(commitWithRecords([habit], date, commit));
   else commit();
+}
+
+const NEAR_LIMIT = 0.8;
+
+// Says once when an avoid habit gets close to its limit, and once when it passes it.
+function warnLimit(habit, rule, before, after) {
+  const args = { name: habitName(habit), used: amountText(rule, after), limit: amountText(rule, rule.limit) };
+  if (after > rule.limit && before <= rule.limit) toast(t("limitOver", args));
+  else if (after >= rule.limit * NEAR_LIMIT && after <= rule.limit && before < rule.limit * NEAR_LIMIT) toast(t("limitNear", args));
 }
 
 const toastRecord = (text) => text && toast(text);
@@ -397,6 +412,19 @@ function dueMark(task) {
   return task.due === today() ? mark(t("dueToday"), "yellow") : mark(t("overdue", { date }), "red");
 }
 
+const linkedHabit = (task) => (task.habitId ? habits().find((h) => h.id === task.habitId) : null);
+
+// What a task shows besides its dates: its priority, the time it reminds at, its habit and its labels.
+function taskMarks(task) {
+  const habit = linkedHabit(task);
+  return [
+    task.priority === "high" ? mark(t("priority_high"), "red") : task.priority === "low" ? mark(t("priority_low")) : null,
+    task.time ? mark(task.time) : null,
+    habit ? mark(habitName(habit), "green") : null,
+    ...labelsOf(task).map((x) => mark(`#${x}`)),
+  ];
+}
+
 const fromMark = (task) => (isUpcoming(task, today()) ? mark(t("fromOn", { date: fmtDay(task.from, { month: "short", day: "numeric" }) })) : null);
 
 function setTaskDates(task, dates) {
@@ -414,7 +442,7 @@ function dueRow(task) {
     tape: taskTape(task),
     body: [
       el("p", { class: "item-title", textContent: task.title.trim() || t("untitledTask") }),
-      el("p", { class: "item-marks" }, [mark(t(`kind_${task.kind}`)), dueMark(task), task.repeat ? mark(t(`repeat_${task.repeat}`)) : null, stepsMark(task)]),
+      el("p", { class: "item-marks" }, [mark(t(`kind_${task.kind}`)), dueMark(task), task.repeat ? mark(t(`repeat_${task.repeat}`)) : null, stepsMark(task), ...taskMarks(task)]),
     ],
   });
 }
@@ -493,6 +521,39 @@ function taskRow(task) {
     REPEATS.map((k) => el("option", { value: k, textContent: t(`repeat_${k || "none"}`) })),
   );
   repeat.value = REPEATS.includes(task.repeat) ? task.repeat : "";
+  const priority = el(
+    "select",
+    { class: "pill-select", "aria-label": t("priority"), "data-focus-key": `${task.id}:priority`, onchange: () => patchTask(task.id, { priority: priority.value || undefined }) },
+    PRIORITIES.map((k) => el("option", { value: k, textContent: t(`priority_${k || "normal"}`) })),
+  );
+  priority.value = PRIORITIES.includes(task.priority) ? task.priority : "";
+  const time = el("input", {
+    type: "time",
+    value: task.time ?? "",
+    "data-focus-key": `${task.id}:time`,
+    onchange: () => patchTask(task.id, { time: time.value || undefined }),
+  });
+  const linked = linkedHabit(task);
+  const habit = el(
+    "select",
+    { class: "pill-select", "aria-label": t("taskHabit"), "data-focus-key": `${task.id}:habit`, onchange: () => patchTask(task.id, { habitId: habit.value || undefined }) },
+    // An archived habit a task already points to stays listed, so opening the task does not drop it.
+    [el("option", { value: "", textContent: t("noHabit") }), ...habits().filter((h) => !h.archived || h === linked).map((h) => el("option", { value: h.id, textContent: habitName(h) }))],
+  );
+  habit.value = linked?.id ?? "";
+  const labels = el("input", {
+    class: "unit-input",
+    value: labelsOf(task).join(", "),
+    maxLength: 80,
+    placeholder: t("labelsPlaceholder"),
+    "aria-label": t("labels"),
+    "data-focus-key": `${task.id}:labels`,
+    onchange: () => {
+      const list = parseLabels(labels.value);
+      patchTask(task.id, { labels: list.length ? list : undefined });
+    },
+    onkeydown: (e) => e.key === "Enter" && labels.blur(),
+  });
   const steps = stepRows(task);
   return itemRow({
     id: task.id,
@@ -510,6 +571,7 @@ function taskRow(task) {
         dueMark(task),
         task.done ? null : repeat,
         stepsMark(task),
+        ...(task.done ? taskMarks(task) : [priority, task.due || task.from ? labelled(t("remindAt"), time) : null, habits().length ? habit : null, labels]),
         task.done ? null : textButton(t("addStep"), () => addStep(task), { small: true, plus: true }),
       ]),
     ],
@@ -526,12 +588,17 @@ function removeTasks(ids, text) {
 
 function addTask() {
   const task = { id: uid(), title: "", kind: KINDS.includes(ui.taskFilter) ? ui.taskFilter : "do", due: "", done: "", created: today() };
+  if (ui.taskFilter.startsWith("#")) task.labels = [ui.taskFilter.slice(1)];
   ui.focus = `${task.id}:title`;
   store.commit({ t: "task", task });
 }
 
 function tasksView() {
-  const shown = data().tasks.filter((x) => ui.taskFilter === "all" || x.kind === ui.taskFilter);
+  const allLabels = [...new Set(data().tasks.filter((x) => !x.done).flatMap(labelsOf))].sort((a, b) => a.localeCompare(b));
+  // A label nothing open carries any more would leave the list empty with no way back to it.
+  if (ui.taskFilter.startsWith("#") && !allLabels.includes(ui.taskFilter.slice(1))) ui.taskFilter = "all";
+  const byLabel = ui.taskFilter.startsWith("#") ? ui.taskFilter.slice(1) : null;
+  const shown = data().tasks.filter((x) => ui.taskFilter === "all" || (byLabel ? labelsOf(x).includes(byLabel) : x.kind === ui.taskFilter));
   const { open, upcoming, done } = sortTasks(shown, today());
   const filter = el(
     "select",
@@ -545,7 +612,10 @@ function tasksView() {
         render();
       },
     },
-    ["all", ...KINDS].map((k) => el("option", { value: k, textContent: t(k === "all" ? "filter_all" : `kind_${k}`) })),
+    [
+      ...["all", ...KINDS].map((k) => el("option", { value: k, textContent: t(k === "all" ? "filter_all" : `kind_${k}`) })),
+      ...allLabels.map((x) => el("option", { value: `#${x}`, textContent: `#${x}` })),
+    ],
   );
   filter.value = ui.taskFilter;
   const clear = textButton(t("clearDone"), () => removeTasks(done.map((x) => x.id), t("tasksCleared", { count: done.length })), { small: true });
@@ -701,6 +771,8 @@ function todayRow(habit, day) {
   }
   if (isTracked(rule)) marks.push(...sessionMarks(habit, rule, day));
   if ((isAmount(rule) || limited(rule)) && unitOf(rule)) marks.push(mark(unitOf(rule)));
+  const linkedTasks = data().tasks.filter((x) => x.habitId === habit.id && !x.done && !isUpcoming(x, today())).length;
+  if (linkedTasks) marks.push(el("a", { class: "mark", href: "#tasks", textContent: t("linkedTasks", { count: linkedTasks }) }));
   const dayOff = isOff(d, habit, day);
   if (!value && dayOff) marks.push(mark(offMark(d, habit, day)));
   const links = [];
@@ -2738,10 +2810,28 @@ function unitInput(habit, patch) {
     "aria-label": t("unit"),
     "data-focus-key": `${habit.id}:unit`,
     oninput: () => patch({ unit: unit.value }, { quiet: true }),
-    // Past amounts keep their numbers, so a new unit misreads them.
-    onchange: () => habit.start < today() && habit.unit?.trim() && unit.value.trim() !== habit.unit.trim() && toast(t("unitChanged")),
+    onchange: () => unitChanged(habit, unit.value.trim()),
   });
   return unit;
+}
+
+// Past amounts keep their numbers, so a new unit misreads them: units that convert offer to rewrite them.
+function unitChanged(habit, now) {
+  const was = habit.unit?.trim();
+  if (!(habit.start < today()) || !was || now === was || !data().habits.some((h) => h.id === habit.id)) return;
+  const factor = unitFactor(was, now);
+  if (factor == null) return toast(t("unitChanged"));
+  confirmDialog({
+    title: t("convertTitle", { from: was, to: now }),
+    body: t("convertBody", { from: was, to: now, factor: formatter(Intl.NumberFormat, { maximumSignificantDigits: 4 }).format(factor) }),
+    confirmLabel: t("convert"),
+    cancelLabel: t("keepNumbers"),
+    danger: false,
+    onConfirm: () => {
+      const current = data().habits.find((h) => h.id === habit.id);
+      if (current) commitAll(convertUnitOps(data(), current, now, factor));
+    },
+  });
 }
 
 function moreOptions(habit, { patch, patchRule, get }) {
@@ -3077,6 +3167,7 @@ function render() {
     return;
   }
   repaintWaiting = false;
+  tellWorkerSoon();
   const view = currentView();
   if (view === "progress" && PROGRESS_TABS.includes(route()[1]) && ui.progressTab !== route()[1]) {
     ui.progressTab = route()[1];
@@ -3167,9 +3258,46 @@ function endSession() {
   paintSettings();
 }
 
-// The service worker words reminders, and can read neither localStorage nor these strings.
-const tellWorker = () =>
-  globalThis.caches?.open("habit-tracker-settings").then((cache) => cache.put("notification", Response.json({ title: t("title"), body: t("remindBody") }))).catch(() => {});
+const listed = (names) => formatter(Intl.ListFormat, { style: "short", type: "unit" }).format(names);
+const taskTitle = (task) => task.title.trim() || t("untitledTask");
+
+function reminderText(item) {
+  if (item.kind === "habit") return t("remindHabits", { names: listed(item.habits.map(habitName)) });
+  if (item.kind === "task") return t("remindTasks", { names: listed(item.tasks.map(taskTitle)) });
+  const risk = item.atRisk.map((x) => `${habitName(x.habit)} (${units(x.streak, periodOf(x.habit))})`);
+  const safe = item.habits.filter((h) => !item.atRisk.some((x) => x.habit === h)).map(habitName);
+  return [
+    risk.length ? t("remindStreak", { names: listed(risk) }) : "",
+    safe.length ? t("remindOpen", { names: listed(safe) }) : "",
+    item.tasks.length ? t("remindTasks", { names: listed(item.tasks.map(taskTitle)) }) : "",
+  ].filter(Boolean).join("\n");
+}
+
+// The service worker words reminders, and can read neither the data nor these strings, so each reminder of the
+// coming days is left written out for it. Past those days it falls back to `body`.
+function tellWorker() {
+  const told = { title: t("title"), body: t("remindBody") };
+  if (settings.remind) {
+    // Before the data has loaded there is nothing to plan from, and the last plan still holds.
+    if (!storeReady) return;
+    const plan = reminderPlan(data(), today(), { nudge: settings.nudge, streakOf: (h) => streakOf(h).current });
+    Object.assign(told, { until: plan.until, items: plan.items.map((x) => ({ date: x.date, time: x.time, text: reminderText(x) })) });
+  }
+  const text = JSON.stringify(told);
+  if (text === toldWorker) return;
+  toldWorker = text;
+  globalThis.caches?.open("habit-tracker-settings").then((cache) => cache.put("notification", new Response(text, { headers: { "Content-Type": "application/json" } }))).catch(() => {});
+}
+
+let storeReady = false;
+let toldWorker = "";
+let tellTimer = 0;
+const TELL_AFTER = 1500;
+// What is still open changes with every edit; the worker hears once they pause.
+function tellWorkerSoon() {
+  clearTimeout(tellTimer);
+  tellTimer = setTimeout(tellWorker, TELL_AFTER);
+}
 
 function changeLanguage(lang) {
   write(local, LANG_KEY, setLanguage(lang));
@@ -3305,7 +3433,8 @@ const shareUrl = () => `${new URL("share.html", location.href).href}#${ui.links.
 // The time stamp is left out, so an unchanged feed reads the same.
 const feedSource = () => toIcs(data(), new Date(0));
 const feedBody = () => new TextEncoder().encode(toIcs(data()));
-const remindSource = () => JSON.stringify(reminderTimes(activeHabits()));
+const remindTimes = () => reminderTimes(activeHabits(), new Date(), { tasks: data().tasks, nudge: settings.nudge });
+const remindSource = () => JSON.stringify(remindTimes());
 
 function shareText({ ids, name }) {
   return rememberAll("share", JSON.stringify([ids, name]), () => {
@@ -3343,7 +3472,7 @@ async function refreshPublished() {
     const steps = [
       ui.links.feed && sendChanged("feed", feedSource(), () => refreshLink("feed", feedBody())),
       share && sendChanged("share", `${share.key}:${text}`, () => refreshLink("share", sealWithKey(text, share.key))),
-      settings.remind && canRemind() && sendChanged("remind", remindSource(), () => setDeviceReminders(secret(SESSION_KEY), reminderTimes(activeHabits()))),
+      settings.remind && canRemind() && sendChanged("remind", remindSource(), () => setDeviceReminders(secret(SESSION_KEY), remindTimes())),
     ];
     const failed = (await Promise.allSettled(steps)).find((step) => step.status === "rejected");
     if (failed) throw failed.reason;
@@ -3392,11 +3521,12 @@ const TOGGLES = {
     store.commit({ t: "share", share: null });
   },
   remind: async (on) => {
-    if (on) await setDeviceReminders(secret(SESSION_KEY), reminderTimes(activeHabits()));
+    if (on) await setDeviceReminders(secret(SESSION_KEY), remindTimes());
     else await stopDeviceReminders(secret(SESSION_KEY));
     ui.sent.remind = on ? remindSource() : undefined;
     settings.remind = on;
     saveSettings();
+    tellWorker();
   },
 };
 
@@ -3483,6 +3613,18 @@ function paintAccountOptions() {
     rows.push(address(shareUrl()), hint(t("shareHint")), name, el("div", { class: "row" }, activeHabits().map((h) => toggle(habitName(h), share.ids.includes(h.id), (e) => pick(h.id, e.target.checked)))));
   }
   if (canRemind()) rows.push(toggle(t("remindToggle"), Boolean(settings.remind), publish("remind")), hint(t("remindHint")));
+  if (canRemind() && settings.remind) {
+    const nudge = el("input", {
+      type: "time",
+      value: settings.nudge ?? "",
+      onchange: () => {
+        settings.nudge = nudge.value || undefined;
+        saveSettings();
+        accountAction(() => TOGGLES.remind(true));
+      },
+    });
+    rows.push(labelled(t("nudgeLabel"), nudge), hint(t("nudgeHint")));
+  }
   if (ui.accountNote) rows.push(el("p", { class: "hint", role: "status", textContent: ui.accountNote }));
   box.replaceChildren(...rows);
 }
@@ -3723,5 +3865,6 @@ setInterval(() => {
 navigator.serviceWorker?.register("sw.js").catch(() => {});
 paintStatus();
 await store.ready();
+storeReady = true;
 render();
 store.sync();

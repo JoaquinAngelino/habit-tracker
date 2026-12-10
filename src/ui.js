@@ -94,12 +94,12 @@ export function toast(text, { action, onAction } = {}) {
 
 let dialogs = 0;
 
-// A popup asking to confirm a danger action. With `word`, its button works only once that is typed, ignoring case and outer spaces.
-export function confirmDialog({ title, body, prompt, word, confirmLabel, cancelLabel, onConfirm }) {
+// A popup asking to confirm an action, a danger one unless told otherwise. With `word`, its button works only once that is typed, ignoring case and outer spaces.
+export function confirmDialog({ title, body, prompt, word, confirmLabel, cancelLabel, onConfirm, danger = true }) {
   const norm = (s) => s.trim().toLocaleLowerCase();
   const titleId = `dialog-title-${++dialogs}`;
   const matches = () => !word || norm(input.value) === norm(word);
-  const go = el("button", { type: "submit", class: "btn btn-danger-solid", disabled: Boolean(word) }, [el("span", { textContent: confirmLabel })]);
+  const go = el("button", { type: "submit", class: `btn ${danger ? "btn-danger-solid" : "btn-primary"}`, disabled: Boolean(word) }, [el("span", { textContent: confirmLabel })]);
   const keep = el("button", { type: "button", class: "btn", onclick: () => dialog.close() }, [el("span", { textContent: cancelLabel })]);
   const input = word
     ? el("input", {

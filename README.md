@@ -11,7 +11,7 @@ In English and Spanish (picked from the browser, switchable in **Settings**), li
 - **Monthly**: N times a month; the streak counts months that hit the target.
 - **Amount**: a number toward a daily target, like 8 glasses or 20 pages.
 - **Timer**: minutes toward a daily target. **Start** and **Stop** on **Today** add the time that passed, and it keeps running if the app is closed.
-- **Avoid**: log it when it happens. With no limit any of it is a slip; with one, such as 1 hour a day or 7 hours a week, only going over it is.
+- **Avoid**: log it when it happens. With no limit any of it is a slip; with one, such as 1 hour a day or 7 hours a week, only going over it is. Logging says when you reach 80% of the limit and when you pass it.
 
 For amounts, weekly and monthly habits, **+** and **−** log more than once a day. **Habits → Add habit** starts a new habit, kept as a draft until it has a name and is added; while the name is empty, a template fills in a common habit. Less used settings, like groups, the start date and sessions, sit under **More options**.
 
@@ -23,7 +23,7 @@ A day off does not break the streak or count against the completion rate, and st
 
 ### Order, groups and times
 
-Changing a habit's type, target or schedule asks how far back the change reaches: from today, so earlier days keep the rules they were logged under; since its current rules began; or its whole history. Later changes the same day follow the same answer until the app is reloaded. A new unit does not convert amounts already logged.
+Changing a habit's type, target or schedule asks how far back the change reaches: from today, so earlier days keep the rules they were logged under; since its current rules began; or its whole history. Later changes the same day follow the same answer until the app is reloaded. A new unit that converts from the old one, such as hours to minutes or km to miles, asks whether to convert: that rewrites what was logged, the target, the limit, the session minimum, earlier rules and goal totals. Time, length, volume and weight units are known, in English and Spanish; any other unit keeps the numbers as they are.
 
 The arrows in **Habits** set the order. A habit with a group, such as Morning, is listed with the rest of its group on **Today**, where **Mark all done** checks off the group's check-off habits at once. A habit with a time of day shows it, and **Today** lists habits by time.
 
@@ -48,6 +48,8 @@ A goal counts done days (or the sum, for amounts) from the day it was set until 
 ## Tasks
 
 Things to do, buy or fix, with an optional start (**From**) and due date (**By**); the start can't be after the due date. A task whose start is still ahead waits under **Upcoming**. Started tasks with a date also show on **Today**: one due later shows from now, so a car to fix by the 20th is there until done.
+
+A task can have a priority, which sorts high ones first and low ones last, labels to filter the list by, and a habit it belongs to, whose row on **Today** counts its open tasks. A dated task can have a time to be reminded at (see [With an account](#with-an-account)).
 
 A task can have steps to check off, and can repeat daily, weekly or monthly: finishing it opens the next one, due on the first date after today counted from the first due date, so the 31st stays the 31st. Its start moves by as many repeats, so a bill to pay from the 1st to the 10th waits under **Upcoming** until the next 1st. A task with only a start repeats by its start. A monthly task is set by days of the month instead of dates: **From day** 1, **By day** 5 is the 1st to the 5th of every month, starting with the first such window that is not over. A weekly task is set the same way by weekdays: **From** Monday, **By** Friday. A daily task has only a due date. Undoing takes the next one back.
 
@@ -78,7 +80,7 @@ With an account, **Settings** also offers:
 - **Create a recovery key**: 24 characters to write down. The passphrase is encrypted with it in the browser and kept on the server, and **Forgot the passphrase?** brings it back. Without a recovery key a lost passphrase is still unrecoverable. A new key replaces the old one, and changing the passphrase needs a new key.
 - **Share progress with a link**: the streaks, 30-day rate and last 12 weeks of the habits you tick, on a page anyone with the link can open. The habits chosen and the name shown sync with your data. It is encrypted with a key that sits after the `#` of the link, which browsers do not send to servers. The page can follow several links at once, under each person's name, so a coach or a group sees everyone's progress together; the list is kept in that browser.
 - **Publish a calendar link**: an address calendar apps subscribe to, kept up to date after each sync. It is the one thing stored **unencrypted**: the server and anyone with the link can read the names and times of habits and dated tasks.
-- **Remind me at each habit's time**: a notification at the times set on habits, on the weekdays each habit is due, on this device. It does not follow skips or breaks, or whether the habit is already done. The server gets the times, the weekdays and the browser's push address, and sends a push with no text. Shown only once the server has push keys (see [Server](#server)).
+- **Remind me at the times of habits and tasks**: a notification at the times set on habits, on the weekdays each is due, and on tasks the day they are due, on this device. It names what is still open, leaving out what is done, skipped or on a break. **Evening check at** adds one more at a chosen time with what is still open that day, streaks about to break first. The server gets the times, the weekdays and the browser's push address, and sends a push with no text: the app writes out the next 14 days of reminders on the device, and the notification falls back to a plain one if the app is not opened for longer. Shown only once the server has push keys (see [Server](#server)).
 
 Links and reminders are refreshed after a sync, when what they show changed. What is published is read from the server, so every device shows the same switches, and a link turned off on one device stays off. Signing out stops this device's reminders and leaves links published.
 
