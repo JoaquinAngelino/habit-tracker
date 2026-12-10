@@ -7,7 +7,7 @@ compatibility_date = "2026-11-01"
 GOOGLE_CLIENT_ID = "657713120724-h1fovv0r8vjtf539cjmrvlo28ook5tf7.apps.googleusercontent.com"
 ALLOWED_ORIGINS = "https://joaquinangelino.github.io,http://localhost:8765"
 # Reminders stay off until both VAPID keys are set. The private one is a secret: npx wrangler secret put VAPID_PRIVATE_KEY
-VAPID_PUBLIC_KEY = ""
+VAPID_PUBLIC_KEY = "BPdKCsKbos4nnImrVCCnULPrD_lXImjkZSGRanvRBKyhio9VVQw2UIZAiA4vNTneIbCo0B4BNs-Y-ZCCW7fc7fQ"
 VAPID_SUBJECT = "https://joaquinangelino.github.io/habit-tracker/"
 
 [observability]

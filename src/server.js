@@ -2,7 +2,7 @@ import { HttpError } from "./http.js";
 
 export const API = "https://habit-tracker.joacoangelino.workers.dev";
 // The server's public push key, as `npx web-push generate-vapid-keys` prints it. Reminders stay hidden while it is empty.
-export const VAPID_PUBLIC_KEY = "";
+export const VAPID_PUBLIC_KEY = "BPdKCsKbos4nnImrVCCnULPrD_lXImjkZSGRanvRBKyhio9VVQw2UIZAiA4vNTneIbCo0B4BNs-Y-ZCCW7fc7fQ";
 export const GOOGLE_CLIENT_ID = "657713120724-h1fovv0r8vjtf539cjmrvlo28ook5tf7.apps.googleusercontent.com";
 
 const auth = (session) => (session ? { Authorization: `Bearer ${session}` } : {});
