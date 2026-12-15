@@ -8,7 +8,8 @@ import { fromB64url, wrap, unwrap, newKey, sealWithKey, newRecoveryCode, cleanCo
 import { t, getLanguage } from "./i18n.js";
 import { GOOGLE_CLIENT_ID, signIn, signOut, deleteAccount, publishedLinks, publishLink, updateLink, removeLink, feedUrl, saveRecovery, readRecovery, passkeyCount, removePasskeys, listHistory, readHistory } from "./server.js";
 import { canRemind, setDeviceReminders, stopDeviceReminders, createPasskey, usePasskey } from "./account.js";
-import { PASS_KEY, SESSION_KEY, EMAIL_KEY, today, ui, settings, saveSettings, secret, saveSecret, config, store, data, activeHabits, formatter, fmtDay, num, units, habitName, rememberAll, streakOf, rateOf, textButton, commitAll, undoable, download, factsOf, labelled } from "./shared.js";
+import { read, write, local, session } from "./storage.js";
+import { PASS_KEY, SESSION_KEY, EMAIL_KEY, HOLDER_KEY, today, ui, settings, saveSettings, reloadSettings, secret, saveSecret, config, store, data, activeHabits, formatter, fmtDay, num, units, habitName, rememberAll, streakOf, rateOf, textButton, commitAll, undoable, download, factsOf, labelled } from "./shared.js";
 
 const SECRET_KEYS = [PASS_KEY, SESSION_KEY, EMAIL_KEY];
 
@@ -208,7 +209,8 @@ function forgetAccountInfo() {
 function loadAccountInfo() {
   if (accountInfo && Date.now() - accountInfo.at < ACCOUNT_INFO_TTL) return accountInfo.promise;
   const token = secret(SESSION_KEY);
-  const promise = Promise.all([publishedLinks(token), passkeyCount(token)]).then(([links, passkeys]) => Object.assign(ui, { links, passkeys }));
+  const same = sameHolder();
+  const promise = Promise.all([publishedLinks(token), passkeyCount(token)]).then(([links, passkeys]) => same() && Object.assign(ui, { links, passkeys }));
   promise.catch(() => {
     if (accountInfo?.promise === promise) accountInfo = null;
   });
@@ -269,20 +271,21 @@ async function startAccount(account) {
 
 function openAccount({ token, googleSub, email }, sub) {
   ui.fresh = null;
+  let switched = false;
   if (settings.sub && settings.sub !== sub) {
     if (googleSub && settings.sub === googleSub) store.rename(`account:${googleSub}`, `account:${sub}`);
     else {
-      holders++;
-      hideToast();
+      switched = true;
+      forgetHolder();
       // Another person's passphrase must not seal this account's data.
       saveSecret(PASS_KEY, "");
-      $("#passphrase").value = "";
     }
   }
   settings.sub = sub;
   saveSettings();
   saveSecret(SESSION_KEY, token);
   saveSecret(EMAIL_KEY, email);
+  if (switched) tellTabs();
   forgetAccountInfo();
   paintSettings();
   if (!secret(PASS_KEY)) $("#passphrase").focus();
@@ -328,38 +331,47 @@ function shareText({ ids, name }) {
 }
 
 // A link is brought up to date only while it is still published: a 404 means another device took it down.
-async function refreshLink(kind, body) {
+async function refreshLink(kind, body, same) {
   try {
     await updateLink(kind, secret(SESSION_KEY), await body);
     return true;
   } catch (err) {
     if (err.status !== 404) throw err;
-    delete ui.links[kind];
+    if (same()) delete ui.links[kind];
     return false;
   }
 }
 
-async function sendChanged(kind, source, send) {
+async function sendChanged(kind, source, send, same) {
   if (ui.sent[kind] === source) return;
   await send();
-  ui.sent[kind] = source;
+  if (same()) ui.sent[kind] = source;
+}
+
+// Turning reminders on may subscribe this browser after a sign-out elsewhere already ended its pushes.
+async function sendReminders(same) {
+  await setDeviceReminders(secret(SESSION_KEY), remindTimes());
+  if (!same() && !settings.remind) await dropPush();
 }
 
 // After each sync what is published follows the data, sent only when what it is made from changed.
 async function refreshPublished() {
   if (!inAccount()) return;
+  const same = sameHolder();
   try {
     await loadAccountInfo();
+    if (!same()) return;
     const share = ui.links.share && sharing();
     const text = share && shareText(share);
     const steps = [
-      ui.links.feed && sendChanged("feed", feedSource(), () => refreshLink("feed", feedBody())),
-      share && sendChanged("share", `${share.key}:${text}`, () => refreshLink("share", sealWithKey(text, share.key))),
-      settings.remind && canRemind() && pushAllowed() && sendChanged("remind", remindSource(), () => setDeviceReminders(secret(SESSION_KEY), remindTimes())),
+      ui.links.feed && sendChanged("feed", feedSource(), () => refreshLink("feed", feedBody(), same), same),
+      share && sendChanged("share", `${share.key}:${text}`, () => refreshLink("share", sealWithKey(text, share.key), same), same),
+      settings.remind && canRemind() && pushAllowed() && sendChanged("remind", remindSource(), () => sendReminders(same), same),
     ];
     const failed = (await Promise.allSettled(steps)).find((step) => step.status === "rejected");
     if (failed) throw failed.reason;
   } catch (err) {
+    if (!same()) return;
     if (err.code === "errSignedOut") return endSession();
     ui.accountNote = describe(err);
   }
@@ -374,13 +386,38 @@ function repaintAccountOptions() {
   else paintAccountOptions();
 }
 
-const lockAccountOptions = () => document.querySelectorAll("#accountActions button, #accountOptions :is(input, button), #recoveryBox :is(input, button)").forEach((node) => (node.disabled = true));
+const lockAccountOptions = () => document.querySelectorAll("#accountActions button, #accountOptions :is(input, button), #recoveryBox :is(input, button), #deleteAccountActions :is(input, button)").forEach((node) => (node.disabled = true));
 
 // Counts the times the device changed hands. What an action learned before one must not be kept after it.
 let holders = 0;
 function sameHolder() {
   const at = holders;
-  return () => at === holders;
+  const mark = read(local, HOLDER_KEY);
+  return () => at === holders && mark === read(local, HOLDER_KEY);
+}
+
+// Written last, so a tab that hears of it finds everything else already changed.
+const tellTabs = () => write(local, HOLDER_KEY, crypto.randomUUID());
+
+// Drops what this tab shows or still offers of the account the device had.
+function forgetHolder() {
+  holders++;
+  // An Undo still on offer would put that account's data back.
+  hideToast();
+  Object.assign(ui, { confirm: null, fresh: null, accountNote: "", history: null, rekeying: false, recovering: false, recoveryCode: "" });
+  $("#passphrase").value = "";
+  forgetAccountInfo();
+}
+
+// Another tab signed out or opened another account, so this one lets go of the old one too.
+function followHolder() {
+  forgetHolder();
+  for (const key of SECRET_KEYS) write(session, key, null);
+  reloadSettings();
+  $("#remember").checked = settings.remember;
+  $("#passphrase").value = secret(PASS_KEY);
+  paintSettings();
+  store.sync();
 }
 
 // Runs something from the account options, then repaints with what it said or how it failed.
@@ -408,34 +445,43 @@ async function accountAction(action) {
 
 // Only turning sharing on publishes a link; a change updates one still published, so a device behind cannot
 // bring back a link taken down elsewhere.
-async function setShare(share, { create = false } = {}) {
+async function setShare(share, same, { create = false } = {}) {
   const text = shareText(share);
   const body = await sealWithKey(text, share.key);
-  if (create) ui.links.share = (await publishLink("share", secret(SESSION_KEY), body)).token;
-  else if (!(await refreshLink("share", body))) return;
+  if (!same()) return;
+  if (create) {
+    const { token } = await publishLink("share", secret(SESSION_KEY), body);
+    if (!same()) return;
+    ui.links.share = token;
+  } else if (!(await refreshLink("share", body, same)) || !same()) return;
   ui.sent.share = `${share.key}:${text}`;
   store.commit({ t: "share", share });
 }
 
 const TOGGLES = {
-  feed: async (on) => {
+  feed: async (on, same) => {
     if (on) {
-      ui.links.feed = (await publishLink("feed", secret(SESSION_KEY), feedBody())).token;
+      const { token } = await publishLink("feed", secret(SESSION_KEY), feedBody());
+      if (!same()) return;
+      ui.links.feed = token;
       ui.sent.feed = feedSource();
     } else {
       await removeLink("feed", secret(SESSION_KEY));
+      if (!same()) return;
       delete ui.links.feed;
     }
   },
-  share: async (on) => {
-    if (on) return setShare(sharing() ?? { key: newKey(), ids: activeHabits().map((h) => h.id), name: "" }, { create: true });
+  share: async (on, same) => {
+    if (on) return setShare(sharing() ?? { key: newKey(), ids: activeHabits().map((h) => h.id), name: "" }, same, { create: true });
     await removeLink("share", secret(SESSION_KEY));
+    if (!same()) return;
     delete ui.links.share;
     store.commit({ t: "share", share: null });
   },
-  remind: async (on) => {
-    if (on) await setDeviceReminders(secret(SESSION_KEY), remindTimes());
+  remind: async (on, same) => {
+    if (on) await sendReminders(same);
     else await stopDeviceReminders(secret(SESSION_KEY));
+    if (!same()) return;
     ui.sent.remind = on ? remindSource() : undefined;
     settings.remind = on;
     saveSettings();
@@ -450,6 +496,7 @@ async function makeRecovery(same) {
   if (ui.status.state !== "synced") return t("recoveryNeedsSync");
   if (!store.hasFile()) return t("recoveryNeedsSync");
   if (!(await store.opens())) return t("errPassphrase");
+  if (!same()) return;
   const code = newRecoveryCode();
   await saveRecovery(secret(SESSION_KEY), await wrap(secret(PASS_KEY), code));
   if (same()) ui.recoveryCode = formatCode(code);
@@ -503,15 +550,18 @@ async function useRecovery(code, same) {
   return t("recovered");
 }
 
-async function addPasskey() {
+async function addPasskey(same) {
   await createPasskey(secret(SESSION_KEY));
+  if (!same()) return;
   ui.passkeys = { ...ui.passkeys, count: ui.passkeys.count + 1 };
   return t("passkeyAdded");
 }
 
-async function dropPasskeys() {
+async function dropPasskeys(same) {
   const before = ui.passkeys.count;
-  ui.passkeys = { ...ui.passkeys, ...(await removePasskeys(secret(SESSION_KEY))) };
+  const left = await removePasskeys(secret(SESSION_KEY));
+  if (!same()) return;
+  ui.passkeys = { ...ui.passkeys, ...left };
   return t("passkeysRemoved", { count: before - ui.passkeys.count });
 }
 
@@ -534,7 +584,9 @@ function paintAccountOptions() {
   if (!inAccount()) return box.replaceChildren();
   const hint = (text) => el("p", { class: "hint", textContent: text });
   if (!ui.links) {
-    loadAccountInfo().then(paintAccountOptions, (err) => {
+    const same = sameHolder();
+    loadAccountInfo().then(() => same() && paintAccountOptions(), (err) => {
+      if (!same()) return;
       if (err.code === "errSignedOut") return endSession();
       if (inAccount() && !ui.links) box.replaceChildren(hint(describe(err)), textButton(t("retry"), paintAccountOptions, { small: true }));
     });
@@ -542,7 +594,7 @@ function paintAccountOptions() {
   }
   const toggle = (label, checked, onchange) => el("label", { class: "check" }, [el("input", { type: "checkbox", checked, onchange }), el("span", { textContent: label })]);
   const address = (url) => el("input", { readOnly: true, value: url, "aria-label": t("linkAddress"), onfocus: (e) => e.target.select() });
-  const publish = (kind) => (e) => accountAction(() => TOGGLES[kind](e.target.checked));
+  const publish = (kind) => (e) => accountAction((same) => TOGGLES[kind](e.target.checked, same));
   // A passkey-only account keeps the passkey it is signed in with.
   const { count, google } = ui.passkeys;
   const share = ui.links.share && sharing();
@@ -565,9 +617,9 @@ function paintAccountOptions() {
   ];
   if (share) {
     // Built on the share as it is now: the one painted may be a change behind.
-    const reshare = (change) => accountAction(async () => {
+    const reshare = (change) => accountAction(async (same) => {
       const now = sharing();
-      if (now) await setShare({ ...now, ...change(now) });
+      if (now) await setShare({ ...now, ...change(now) }, same);
     });
     const name = el("input", {
       value: share.name ?? "",
@@ -589,7 +641,7 @@ function paintAccountOptions() {
       onchange: () => {
         settings.nudge = nudge.value || undefined;
         saveSettings();
-        accountAction(() => TOGGLES.remind(true));
+        accountAction((same) => TOGGLES.remind(true, same));
       },
     });
     rows.push(labelled(t("nudgeLabel"), nudge), hint(t("nudgeHint")));
@@ -670,52 +722,65 @@ function paintRecovery() {
   );
 }
 
+// Keeps the account's controls waiting while a sign-out or a deletion is on its way.
+async function whileLocked(run) {
+  ui.busy = true;
+  lockAccountOptions();
+  try {
+    return await run();
+  } finally {
+    ui.busy = false;
+    paintSettings();
+  }
+}
+
 async function signOutAccount({ discard = false } = {}) {
+  if (ui.busy) return;
+  const same = sameHolder();
   if (store.hasPending() && !discard) {
-    await store.sync();
+    await whileLocked(() => store.sync());
+    if (!same()) return;
     if (store.hasPending()) return setConfirm("signOut", paintSettings);
   }
   const token = secret(SESSION_KEY);
   // Reminders belong to this browser, so they stop with the session, even when the server cannot be told.
-  try {
-    if (token && settings.remind && canRemind()) await stopDeviceReminders(token);
-  } catch {
-    /* the subscription still ends below */
-  } finally {
-    dropPush();
-  }
+  await whileLocked(async () => {
+    try {
+      if (token && settings.remind && canRemind()) await stopDeviceReminders(token);
+    } catch {
+      /* the subscription still ends below */
+    }
+  });
+  // Another tab may have signed out first, and someone else may be in by now.
+  if (!same()) return;
+  dropPush();
   clearDevice();
   if (token) signOut(token).catch(() => {});
 }
 
 // Leaves nothing of the account on this device: data, passphrase, email and sign-in.
 function clearDevice() {
-  holders++;
-  // An Undo still on offer would put this data back.
-  hideToast();
-  ui.confirm = null;
-  ui.fresh = null;
+  forgetHolder();
   store.reset().then((removed) => removed || toast(t("errWipe")));
   for (const key of SECRET_KEYS) saveSecret(key, "");
-  $("#passphrase").value = "";
-  forgetAccountInfo();
-  ui.accountNote = "";
-  ui.history = null;
-  ui.rekeying = false;
-  ui.recoveryCode = "";
   settings.remind = false;
   settings.sub = "";
   saveSettings();
+  tellTabs();
   paintSettings();
   store.sync();
 }
 
 async function removeAccount() {
+  if (ui.busy) return;
+  const same = sameHolder();
   try {
-    await deleteAccount(secret(SESSION_KEY));
+    await whileLocked(() => deleteAccount(secret(SESSION_KEY)));
   } catch (err) {
+    if (!same()) return;
     return err.code === "errFreshSignIn" ? askFresh(removeAccount) : showStatus("error", err);
   }
+  if (!same()) return;
   clearDevice();
 }
 
@@ -785,6 +850,7 @@ export function paintSettings() {
       : [el("button", { type: "button", class: "btn", textContent: t("signOut"), disabled: ui.busy, onclick: () => signOutAccount() })]),
   );
   paintDangerZone(signedIn);
+  if (ui.busy) lockAccountOptions();
   // Google's script loads only once someone looks at the sign-in, not on every visit.
   if (mode === "account" && (!signedIn || fresh) && !$("#settings").hidden) renderGoogleButton();
 }
@@ -801,6 +867,7 @@ export function initSettings() {
     $("#passphraseWeak").hidden = !weakPassphrase(passphrase.value);
   });
   remember.checked = settings.remember;
+  window.addEventListener("storage", (e) => e.key === HOLDER_KEY && followHolder());
 
   $("#syncMode").addEventListener("change", (e) => {
     settings.mode = e.target.value;

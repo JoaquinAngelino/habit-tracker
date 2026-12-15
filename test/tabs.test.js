@@ -126,3 +126,55 @@ test("a tab folding its edits away leaves the ones another tab made meanwhile", 
   const fresh = await openTab();
   assert.deepEqual(ids(fresh.store), ["c", "d"]);
 });
+
+test("another tab signing out while the passphrase is being changed leaves nothing of the account", async () => {
+  for (const when of ["before", "after"]) {
+    idb.data.clear();
+    localStorage.map.clear();
+    document.visibilityState = "visible";
+    const account = { mode: "account", target: "account:g1", ready: true, session: "s", passphrase: "pass words here" };
+    let config = account;
+    const a = await openTab(() => config);
+    const b = await openTab(() => config);
+    const signOutElsewhere = async () => {
+      config = { mode: "none" };
+      document.visibilityState = "hidden";
+      const wiped = b.store.reset();
+      a.hear({ key: "ht.pending.v1" });
+      await wiped;
+      a.hear({ key: "ht.changed" });
+    };
+    let version = 0;
+    let rekeyed = 0;
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url).endsWith("/vault/rekey")) {
+        rekeyed++;
+        await signOutElsewhere();
+      } else if (init.method !== "PUT") return new Response(null, { status: version ? 204 : 404 });
+      return new Response(null, { status: 204, headers: { "X-Version": String(++version) } });
+    };
+    a.store.commit(task("a"));
+    await a.store.sync();
+    const derive = crypto.subtle.deriveKey;
+    if (when === "before") {
+      crypto.subtle.deriveKey = async function (...args) {
+        crypto.subtle.deriveKey = derive;
+        await signOutElsewhere();
+        return derive.apply(this, args);
+      };
+    }
+    try {
+      const change = a.store.rekey("another long phrase");
+      if (when === "before") await assert.rejects(change, { code: "errNotSynced" });
+      else await change;
+    } finally {
+      crypto.subtle.deriveKey = derive;
+    }
+    await a.store.saved();
+    assert.equal(rekeyed, when === "before" ? 0 : 1);
+    assert.equal(idb.data.has("synced"), false);
+    document.visibilityState = "visible";
+    await a.store.refresh();
+    assert.deepEqual(ids(a.store), []);
+  }
+});

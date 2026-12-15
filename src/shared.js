@@ -9,6 +9,8 @@ const CONFIG_KEY = "ht.config";
 export const PASS_KEY = "ht.passphrase";
 export const SESSION_KEY = "ht.session";
 export const EMAIL_KEY = "ht.email";
+// Changes whenever the device is signed out or given to another account, in any tab.
+export const HOLDER_KEY = "ht.holder";
 
 const MODES = ["account", "none"];
 const VIEWS = ["today", "tasks", "progress", "habits", "settings"];
@@ -115,6 +117,11 @@ function loadSettings() {
 }
 
 export const settings = loadSettings();
+// Another tab changed the account: its settings replace the ones this tab held.
+export function reloadSettings() {
+  for (const key of Object.keys(settings)) delete settings[key];
+  Object.assign(settings, loadSettings());
+}
 export const saveSettings = () => write(local, CONFIG_KEY, JSON.stringify(settings));
 export const secret = (key) => read(session, key) || read(local, key) || "";
 

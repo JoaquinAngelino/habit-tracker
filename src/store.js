@@ -368,6 +368,11 @@ export function createStore({ config, onChange, onStatus }) {
       }
     } catch (err) {
       if (start !== resets) return;
+      // Another tab may have changed the account this failed for, so it is read again before anything is said.
+      if (stale) {
+        resyncQueued = true;
+        return;
+      }
       report("error", err);
       // Only what may pass by itself is tried again: no connection, or the server failing.
       if (err instanceof TypeError || err.code === "errServer") {
@@ -446,19 +451,22 @@ export function createStore({ config, onChange, onStatus }) {
     },
     // Seals the data file again under `passphrase`. Every other device has to be given it afterwards.
     async rekey(passphrase) {
+      const { target, session } = config();
+      await sync();
       const start = resets;
       const cfg = config();
-      await sync();
+      // Signed out, or in to another account, meanwhile.
+      if (cfg.target !== target || cfg.session !== session) throw Object.assign(new Error("Not synced"), { code: "errNotSynced" });
       if (state !== "synced" || !cache.bytes) throw Object.assign(new Error("Not synced"), { code: "errNotSynced" });
       if (passphrase.length < MIN_PASSPHRASE) throw Object.assign(new Error("Passphrase too short"), { code: "errWeakPassphrase" });
       if (!(await this.opens())) throw Object.assign(new Error("Wrong passphrase"), { code: "errPassphrase" });
       const salt = newSalt();
       const base = { ...cache.base, rev: Math.max(cache.base.rev ?? 0, cache.seen) + 1 };
       const bytes = await seal(base, await deriveKey(passphrase, salt, ITERATIONS), salt, ITERATIONS);
-      // Signed out, or reloaded for another tab's save, meanwhile: this copy is no longer the one to seal.
-      if (start !== resets) throw Object.assign(new Error("Not synced"), { code: "errNotSynced" });
+      // Signed out, or another tab saved, meanwhile: this copy is no longer the one to seal.
+      if (start !== resets || stale) throw Object.assign(new Error("Not synced"), { code: "errNotSynced" });
       const version = await rekeyFile(cfg, bytes, cache.version);
-      if (start !== resets) return;
+      if (start !== resets || stale) return;
       Object.assign(cache, { base, bytes, version, seen: base.rev });
       cachedKey = null;
       keyId = "";
