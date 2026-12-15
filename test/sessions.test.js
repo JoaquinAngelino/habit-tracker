@@ -20,7 +20,7 @@ function withSessions(habit, sessions) {
   return data;
 }
 
-const weekOf = (data, habit, start) => periodsOf(data, habit, start, start).find((p) => p.start === start);
+const weekOf = (data, habit, start) => periodsOf(data, habit, start, WEEK[6]).find((p) => p.start === start);
 
 test("a tracked weekly habit counts any session above zero, and its time is kept", () => {
   const data = withSessions(weekly, { [WEEK[0]]: [30], [WEEK[2]]: [45], [WEEK[4]]: [90] });
@@ -201,6 +201,13 @@ test("rules saved before tracking existed stay untracked when tracking is turned
 test("the metrics file adds its newer columns at the end", () => {
   const data = withSessions(weekly, { [WEEK[0]]: [30] });
   const head = metricsCsv([measure(data, [habitFacts(data, weekly, TODAY)], { from: WEEK[0], cut: WEEK[6] })], (h) => h.name).split("\r\n")[0].split(",");
-  assert.deepEqual(head.slice(-2), ["sessions", "per_session"]);
+  assert.deepEqual(head.slice(-3), ["sessions", "per_session", "clean_unit"]);
   assert.equal(head.indexOf("perfect_days"), 15);
+});
+
+test("sessions logged on one device while another raises the minimum do not pass for times added by hand", () => {
+  const habit = { ...weekly, track: "time", combine: "separate", minimum: 0 };
+  const data = withSessions(habit, { [WEEK[0]]: [20, 40] });
+  data.log[WEEK[0]] = { [habit.id]: 2 };
+  assert.equal(timesOn(data, { ...habit, minimum: 30 }, WEEK[0]), 1);
 });

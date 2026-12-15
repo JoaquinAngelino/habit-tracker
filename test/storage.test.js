@@ -199,3 +199,85 @@ test("another account's edits saved before owners were recorded are dropped, not
   assert.deepEqual(store.data().habits, []);
   assert.equal(store.hasPending(), false);
 });
+
+test("a visit that cannot read IndexedDB adds to the copy there instead of replacing it", async () => {
+  const first = open();
+  await first.ready();
+  first.commit({ t: "habit", habit });
+  await first.sync();
+
+  idb.fail.reads = true;
+  const statuses = [];
+  const blind = createStore({ config: none, onChange: () => {}, onStatus: (state, err) => statuses.push(err?.code ?? state) });
+  await blind.ready();
+  assert.deepEqual(blind.data().habits, []);
+  blind.commit({ t: "habit", habit: other });
+  await blind.sync();
+  assert.equal(statuses.at(-1), "errRead");
+
+  idb.fail.reads = false;
+  for (let visit = 0; visit < 2; visit++) {
+    const healthy = open();
+    await healthy.ready();
+    await healthy.saved();
+    assert.deepEqual(healthy.data().habits.map((h) => h.id).sort(), ["h", "o"]);
+  }
+  assert.equal(localStorage.getItem("ht.cache.v1"), null);
+});
+
+test("an older file the server hands back does not replace what the device holds", async () => {
+  const { env, account } = await fakeServer();
+  const store = open(account);
+  await store.ready();
+  store.commit({ t: "habit", habit });
+  await store.sync();
+  const old = env.DB.sql.prepare("SELECT * FROM vaults").get();
+  store.commit({ t: "habit", habit: other });
+  await store.sync();
+
+  env.DB.sql.prepare("UPDATE vaults SET envelope = ?, version = 'put-back'").run(old.envelope);
+  await store.sync();
+  assert.deepEqual(store.data().habits.map((h) => h.id).sort(), ["h", "o"]);
+  const again = open(account);
+  await again.ready();
+  await again.sync();
+  assert.deepEqual(again.data().habits.map((h) => h.id).sort(), ["h", "o"]);
+});
+
+test("a new passphrase seals the file again, and the old one no longer opens it", async () => {
+  const { account } = await fakeServer();
+  let passphrase = "pass words here";
+  const config = () => ({ ...account(), passphrase });
+  const store = open(config);
+  await store.ready();
+  store.commit({ t: "habit", habit });
+  await store.sync();
+  await assert.rejects(store.rekey("short"), { code: "errWeakPassphrase" });
+  await store.rekey("another long phrase");
+  assert.equal(await store.opens(), false);
+  passphrase = "another long phrase";
+  assert.equal(await store.opens(), true);
+  store.commit({ t: "habit", habit: other });
+  await store.sync();
+
+  localStorage.map.clear();
+  idb.data.clear();
+  const fresh = open(config);
+  await fresh.ready();
+  await fresh.sync();
+  assert.deepEqual(fresh.data().habits.map((h) => h.id).sort(), ["h", "o"]);
+});
+
+test("a copy the server kept from before a save opens with the passphrase", async () => {
+  const { env, account } = await fakeServer();
+  const store = open(account);
+  await store.ready();
+  store.commit({ t: "habit", habit });
+  await store.sync();
+  store.commit({ t: "delHabit", id: "h" });
+  await store.sync();
+  const kept = env.DB.sql.prepare("SELECT envelope FROM vault_history").get();
+  const old = await store.read(new Uint8Array(kept.envelope));
+  assert.deepEqual(old.habits.map((h) => h.id), ["h"]);
+  assert.equal(store.hasFile(), true);
+});

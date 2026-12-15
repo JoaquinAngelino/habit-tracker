@@ -1,3 +1,5 @@
+import { t } from "./i18n.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
   x: "M4 4l8 8M12 4l-8 8",
@@ -9,6 +11,7 @@ const ICONS = {
   down: "M3 6l5 5 5-5",
 };
 const TOAST_MS = 6000;
+const TOAST_ACTION_MS = 10000;
 
 export const $ = (sel) => document.querySelector(sel);
 
@@ -62,42 +65,62 @@ export function lane(tone, title, { count = "", tools = [], rows, empty }) {
 }
 
 let toastTimer = null;
+// The undos still on offer, newest last: each with the message it came with.
+let pending = [];
+const MAX_UNDOS = 5;
+let toasts = 0;
 
 function hideToast() {
   clearTimeout(toastTimer);
+  pending = [];
   $("#toast")?.replaceChildren();
 }
 
-// One message at a time, in a live region; it stays while focus is inside it.
+// One message at a time, in a live region; it stays while focus or the pointer is inside it.
+// An undo not yet taken outlives its message: a later message keeps its button, beside any action of its own.
+// Undo takes back the newest change only, and then offers the one before it.
 export function toast(text, { action, onAction } = {}) {
   const box = $("#toast");
   if (!box) return;
   clearTimeout(toastTimer);
-  const button = action
-    ? el("button", {
-      type: "button",
-      class: "toast-action",
-      textContent: action,
-      onclick: () => {
-        hideToast();
-        onAction();
-      },
-    })
-    : null;
-  // The space keeps a screen reader from running the message into the button's name.
-  box.replaceChildren(el("div", { class: "toast-body" }, [el("span", { textContent: text }), button ? " " : null, button]));
-  const later = () => {
-    toastTimer = setTimeout(() => (box.contains(document.activeElement) ? later() : hideToast()), TOAST_MS);
+  toasts++;
+  const undo = action === t("undo");
+  if (undo) pending = [...pending, { text, run: onAction }].slice(-MAX_UNDOS);
+  const own = action && !undo ? { label: action, run: () => (hideToast(), onAction()) } : null;
+  const undoLast = () => {
+    const { run } = pending.pop();
+    const shown = toasts;
+    run();
+    // Unless undoing said something itself, the change before is named again, or the message goes.
+    if (toasts !== shown) return;
+    const before = pending.pop();
+    if (before) toast(before.text, { action: t("undo"), onAction: before.run });
+    else hideToast();
   };
+  const buttons = [own, pending.length ? { label: t("undo"), run: undoLast } : null].filter(Boolean).map(({ label, run }) =>
+    el("button", { type: "button", class: "toast-action", textContent: label, onclick: run }));
+  // The space keeps a screen reader from running the message into the button's name.
+  const body = el("div", { class: "toast-body" }, [el("span", { textContent: text }), ...buttons.flatMap((b) => [" ", b])]);
+  const ms = buttons.length ? TOAST_ACTION_MS : TOAST_MS;
+  const later = () => {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (box.contains(document.activeElement) ? later() : hideToast()), ms);
+  };
+  body.addEventListener("pointerenter", () => clearTimeout(toastTimer));
+  body.addEventListener("pointerleave", later);
+  box.replaceChildren(body);
   later();
 }
 
 let dialogs = 0;
 
 // A popup asking to confirm an action, a danger one unless told otherwise. With `word`, its button works only once that is typed, ignoring case and outer spaces.
-export function confirmDialog({ title, body, prompt, word, confirmLabel, cancelLabel, onConfirm, danger = true }) {
+export function confirmDialog({ title, body, prompt, word, confirmLabel, cancelLabel, onConfirm, onCancel, danger = true }) {
+  let confirmed = false;
   const norm = (s) => s.trim().toLocaleLowerCase();
   const titleId = `dialog-title-${++dialogs}`;
+  const bodyId = `dialog-body-${dialogs}`;
+  const root = document.documentElement;
   const matches = () => !word || norm(input.value) === norm(word);
   const go = el("button", { type: "submit", class: `btn ${danger ? "btn-danger-solid" : "btn-primary"}`, disabled: Boolean(word) }, [el("span", { textContent: confirmLabel })]);
   const keep = el("button", { type: "button", class: "btn", onclick: () => dialog.close() }, [el("span", { textContent: cancelLabel })]);
@@ -113,17 +136,23 @@ export function confirmDialog({ title, body, prompt, word, confirmLabel, cancelL
     })
     : null;
   if (input) input.spellcheck = false;
-  const dialog = el("dialog", { class: "modal", "aria-labelledby": titleId, onclose: () => dialog.remove() }, [
+  const onclose = () => {
+    dialog.remove();
+    if (!confirmed) onCancel?.();
+    root.classList.toggle("dialog-open", Boolean($("dialog[open]")));
+  };
+  const dialog = el("dialog", { class: "modal", "aria-labelledby": titleId, "aria-describedby": body ? bodyId : null, onclose }, [
     el("form", {
       onsubmit: (e) => {
         e.preventDefault();
         if (!matches()) return;
+        confirmed = true;
         dialog.close();
         onConfirm();
       },
     }, [
       el("h2", { class: "modal-title", id: titleId, textContent: title }),
-      body ? el("p", { class: "hint", textContent: body }) : null,
+      body ? el("p", { class: "hint", id: bodyId, textContent: body }) : null,
       input ? el("label", { class: "confirm-label" }, [el("span", { class: "hint", textContent: prompt }), input]) : null,
       el("div", { class: "row modal-actions" }, [keep, go]),
     ]),
@@ -134,6 +163,7 @@ export function confirmDialog({ title, body, prompt, word, confirmLabel, cancelL
   });
   document.body.append(dialog);
   dialog.showModal();
+  root.classList.add("dialog-open");
   (input ?? keep).focus();
 }
 
@@ -227,8 +257,9 @@ export function lineChart({ label, labels, series, format, min = 0, max, tableSu
   const flagged = [...new Set(notes.map((note) => note.i))];
   const flags = flagged.map((i) => el("span", { class: "chart-note", style: `left:${x(i)}%` }));
   const cross = el("span", { class: "chart-cross", hidden: true });
-  const tip = el("div", { class: "chart-tip", hidden: true, role: "status" });
-  const box = el("div", { class: "chart-box", tabIndex: 0, role: "img", "aria-label": label }, [
+  // A group, not an image: an image's children are never announced, and the tip is what the arrow keys read out.
+  const tip = el("div", { class: "chart-tip", hidden: true, role: "status", "aria-live": "polite" });
+  const box = el("div", { class: "chart-box", tabIndex: 0, role: "group", "aria-label": label }, [
     plot,
     ...flags,
     ...dots,
@@ -242,7 +273,9 @@ export function lineChart({ label, labels, series, format, min = 0, max, tableSu
     at = Math.max(0, Math.min(n - 1, i));
     cross.hidden = tip.hidden = false;
     cross.style.left = `${x(at)}%`;
-    tip.style.left = `${Math.min(80, Math.max(20, x(at)))}%`;
+    // Shifted by as much of its own width as it is along the box, so it never leaves it.
+    tip.style.left = `${x(at)}%`;
+    tip.style.transform = `translateX(-${x(at)}%)`;
     tip.replaceChildren(
       el("p", { class: "chart-tip-label", textContent: labels[at].long }),
       ...series.map((s) => el("p", { class: "chart-tip-row" }, [

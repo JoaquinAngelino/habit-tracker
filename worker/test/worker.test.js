@@ -1,5 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import worker from "../src/index.js";
 import { fakeD1 } from "./fake-d1.js";
 
@@ -31,6 +33,7 @@ async function idToken(claims = {}, key = google.privateKey) {
     aud: CLIENT_ID,
     sub: "google-user-1",
     exp: Math.floor(Date.now() / 1000) + 3600,
+    jti: crypto.randomUUID(),
     ...claims,
   }));
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${header}.${payload}`));
@@ -39,7 +42,7 @@ async function idToken(claims = {}, key = google.privateKey) {
 
 let env;
 beforeEach(() => {
-  env = { DB: fakeD1(), GOOGLE_CLIENT_ID: CLIENT_ID, ALLOWED_ORIGINS: `${ORIGIN},http://localhost:8765` };
+  env = { DB: fakeD1(), GOOGLE_CLIENT_ID: CLIENT_ID, ALLOWED_ORIGINS: `${ORIGIN},http://localhost:8765`, PASSKEY_WORK_BITS: "4" };
 });
 
 async function call(method, path, { token, body, bytes, origin = ORIGIN, headers: extra = {} } = {}) {
@@ -228,7 +231,15 @@ async function newPasskey(id = "credential-0123456789") {
 }
 
 const challenge = async () => (await call("POST", "/passkey/challenge")).body.challenge;
-const clientJson = (type, value, origin = ORIGIN) => b64url(JSON.stringify({ type, challenge: value, origin }));
+const clientJson = (type, value, origin = ORIGIN, more = {}) => b64url(JSON.stringify({ type, challenge: value, origin, ...more }));
+
+// The work a new passkey account costs: a nonce whose hash with the challenge starts with `bits` zero bits.
+function solve(value, bits = 4) {
+  for (let n = 0; ; n++) {
+    const hash = createHash("sha256").update(value + n).digest();
+    if (hash.readUInt32BE(0) >>> (32 - bits) === 0) return String(n);
+  }
+}
 
 function der(raw) {
   const int = (bytes) => {
@@ -250,8 +261,11 @@ async function assertion(passkey, { origin = ORIGIN, flags = 5, count = 0, value
   return { credentialId: passkey.id, authenticatorData: b64url(authenticatorData), clientDataJSON, signature: b64url(der(raw)) };
 }
 
-const register = async (passkey, token) =>
-  call("POST", "/passkey/register", { token, body: { credentialId: passkey.id, publicKey: passkey.publicKey, clientDataJSON: clientJson("webauthn.create", await challenge()) } });
+async function register(passkey, token, more = {}) {
+  const value = await challenge();
+  const body = { credentialId: passkey.id, publicKey: passkey.publicKey, clientDataJSON: clientJson("webauthn.create", value), work: solve(value), ...more };
+  return call("POST", "/passkey/register", { token, body });
+}
 
 test("a passkey makes an account and signs back in to it", async () => {
   const passkey = await newPasskey();
@@ -405,7 +419,7 @@ test("reminders push, with no body, to the devices due that minute and forget th
     await Promise.all(waits);
   };
   try {
-    await tick("2026-11-24T07:31:00Z");
+    await tick("2026-11-24T07:29:00Z");
     assert.equal(sent.length, 0);
     await tick("2026-11-24T07:30:20Z");
   } finally {
@@ -505,7 +519,7 @@ test("new passkey accounts are capped across all addresses, and refused requests
   const signUp = async (n) => {
     const passkey = await newPasskey(`credential-cap-${String(n).padStart(6, "0")}`);
     const value = (await call("POST", "/passkey/challenge", from(n))).body.challenge;
-    return call("POST", "/passkey/register", { ...from(n), body: { credentialId: passkey.id, publicKey: passkey.publicKey, clientDataJSON: clientJson("webauthn.create", value) } });
+    return call("POST", "/passkey/register", { ...from(n), body: { credentialId: passkey.id, publicKey: passkey.publicKey, clientDataJSON: clientJson("webauthn.create", value), work: solve(value) } });
   };
   for (let n = 100; n < 110; n++) assert.equal((await call("POST", "/passkey/register", { ...from(n), body: {} })).status, 401);
   for (let n = 0; n < 50; n++) assert.equal((await signUp(n)).status, 200);
@@ -540,4 +554,396 @@ test("a passkey whose use count does not move forward is refused", async () => {
   assert.equal((await call("POST", "/passkey/session", { body: await assertion(passkey, { count: 7 }) })).status, 401);
   assert.equal((await call("POST", "/passkey/session", { body: await assertion(passkey, { count: 0 }) })).status, 401);
   assert.equal((await call("POST", "/passkey/session", { body: await assertion(passkey, { count: 8 }) })).status, 200);
+});
+
+const DAY = 86_400_000;
+const device = (n) => `https://fcm.googleapis.com/fcm/send/${n}`;
+const remindAt = (token, endpoint, minutes, zone) => call("PUT", "/reminders", { token, body: { endpoint, minutes, zone } });
+const count = (sql, ...args) => env.DB.sql.prepare(sql).get(...args).n;
+
+async function cron(time) {
+  const waits = [];
+  worker.scheduled({ scheduledTime: typeof time === "string" ? Date.parse(time) : time }, env, { waitUntil: (p) => waits.push(p) });
+  await Promise.all(waits);
+}
+
+// Runs `run` with reminders on and the push services played by `answer`; `tick` returns where a run pushed.
+async function withPush(answer, run) {
+  const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  env.VAPID_PUBLIC_KEY = b64url(new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey)));
+  env.VAPID_PRIVATE_KEY = (await crypto.subtle.exportKey("jwk", keys.privateKey)).d;
+  const sent = [];
+  const googleFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (String(url).includes("googleapis.com/oauth2") ? googleFetch(url) : (sent.push(url), answer(url, init)));
+  const tick = async (time) => {
+    await cron(time);
+    return sent.splice(0).sort();
+  };
+  try {
+    await run(tick);
+  } finally {
+    globalThis.fetch = googleFetch;
+  }
+}
+
+const ok = () => new Response(null, { status: 201 });
+
+test("a body that is not a JSON object is refused, not an error", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const token = await signIn();
+  for (const body of [null, [], "text", 1, true]) {
+    assert.equal((await call("POST", "/session", { body })).status, 400);
+    assert.equal((await call("POST", "/passkey/register", { body })).status, 400);
+    assert.equal((await call("POST", "/passkey/session", { body })).status, 400);
+    assert.equal((await call("PUT", "/reminders", { token, body })).status, 400);
+  }
+  assert.equal((await call("POST", "/session", { bytes: enc("{") })).status, 400);
+  assert.equal(errors.mock.callCount(), 0);
+});
+
+// A body with no length, sent `size` bytes at a time for as long as the worker keeps reading.
+function endless(size, sizes = []) {
+  let cancelled = false;
+  const body = new ReadableStream({
+    pull(controller) {
+      const chunk = sizes.length ? sizes.shift() : size;
+      if (chunk) controller.enqueue(new Uint8Array(chunk).fill(120));
+      else controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  }, { highWaterMark: 0 });
+  return { body, cancelled: () => cancelled };
+}
+
+const stream = (method, path, token, body, headers = {}) =>
+  worker.fetch(new Request(`https://api.test${path}`, { method, headers: { Authorization: `Bearer ${token}`, ...headers }, body, duplex: "half" }), env);
+
+test("an oversized body is refused by its length, and a chunked one as soon as it passes the cap", async () => {
+  const token = await signIn();
+  assert.equal((await call("POST", "/session", { body: { credential: "x".repeat(20_000) } })).status, 413);
+  assert.equal((await call("PUT", "/reminders", { token, body: { endpoint: device(1), minutes: [], pad: "x".repeat(20_000) } })).status, 413);
+  assert.equal((await call("PUT", "/recovery", { token, bytes: new Uint8Array(4097) })).status, 413);
+
+  const json = endless(4096);
+  assert.equal((await stream("PUT", "/reminders", token, json.body)).status, 413);
+  assert.equal(json.cancelled(), true);
+  let pulled = 0;
+  const vault = endless(0, Array.from({ length: 100 }, () => 65_536));
+  const counted = vault.body.pipeThrough(new TransformStream({ transform: (chunk, controller) => (pulled++, controller.enqueue(chunk)) }));
+  assert.equal((await stream("PUT", "/vault", token, counted, { "X-Version": "0" })).status, 413);
+  assert.ok(pulled <= 18, `read ${pulled} chunks of 64 KiB for a cap of 1 MB`);
+  assert.equal(count("SELECT COUNT(*) AS n FROM vaults"), 0);
+
+  // A chunked body under the cap is stored whole.
+  const small = endless(0, [3, 2, 0]);
+  assert.equal((await stream("PUT", "/vault", token, small.body, { "X-Version": "0" })).status, 204);
+  assert.equal((await get(token)).data, "xxxxx");
+});
+
+test("a push is given a time limit, and what the service answers decides whether the device is kept", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const token = await signIn();
+  const other = await signIn({ sub: "google-user-2" });
+  const answers = { fine: 201, bad: 400, forbidden: 403, gone: 410, busy: 429, down: 500, silent: 0 };
+  const names = Object.keys(answers);
+  for (const [i, name] of names.entries()) await remindAt(i < 5 ? token : other, device(name), [60]);
+  const failures = () => Object.fromEntries(env.DB.sql.prepare("SELECT endpoint, failures FROM reminders ORDER BY endpoint").all().map((r) => [r.endpoint.split("/").pop(), r.failures]));
+  const signals = [];
+  const answer = (url, init) => {
+    signals.push(init.signal);
+    const status = answers[url.split("/").pop()];
+    if (!status) throw new DOMException("The operation timed out", "TimeoutError");
+    return new Response(null, { status });
+  };
+  await withPush(answer, async (tick) => {
+    assert.equal((await tick("2026-11-24T01:00:00Z")).length, 7);
+    assert.ok(signals.every((signal) => signal instanceof AbortSignal));
+    assert.deepEqual(failures(), { bad: 1, busy: 1, down: 1, fine: 0, forbidden: 1, silent: 1 });
+    for (const day of [25, 26, 27]) await tick(`2026-11-${day}T01:00:00Z`);
+    assert.deepEqual(failures(), { bad: 4, busy: 4, down: 4, fine: 0, forbidden: 4, silent: 4 });
+    // One that works again starts over; the fifth failure in a row is the last.
+    answers.busy = 201;
+    await tick("2026-11-28T01:00:00Z");
+    assert.deepEqual(failures(), { busy: 0, fine: 0 });
+  });
+});
+
+test("a run covers the minutes skipped since the last one, up to ten, and a repeated run sends nothing", async () => {
+  const token = await signIn();
+  await remindAt(token, device("a"), [450]);
+  await remindAt(token, device("b"), [452]);
+  await remindAt(token, device("c"), [480]);
+  await remindAt(token, device("d"), [531, 532]);
+  await withPush(ok, async (tick) => {
+    assert.deepEqual(await tick("2026-11-24T07:29:00Z"), []);
+    assert.deepEqual(await tick("2026-11-24T07:30:00Z"), [device("a")]);
+    assert.deepEqual(await tick("2026-11-24T07:30:00Z"), []);
+    assert.deepEqual(await tick("2026-11-24T07:30:40Z"), []);
+    // 07:31 and 07:32 never ran.
+    assert.deepEqual(await tick("2026-11-24T07:33:00Z"), [device("b")]);
+    // A run delivered late, for a minute already covered.
+    assert.deepEqual(await tick("2026-11-24T07:32:00Z"), []);
+    // After a long gap only the last ten minutes are made up for, and a device due twice in them gets one push.
+    assert.deepEqual(await tick("2026-11-24T09:00:00Z"), [device("d")]);
+    assert.equal(env.DB.sql.prepare("SELECT value FROM meta WHERE key = 'reminded'").get().value, Date.parse("2026-11-24T09:00:00Z") / 60_000);
+  });
+});
+
+test("a run pushes to no more devices than its cap, which the owner can raise", async () => {
+  const token = await signIn();
+  await remindAt(token, device(0), [60]);
+  const { user_id: userId } = env.DB.sql.prepare("SELECT user_id FROM reminders").get();
+  const add = env.DB.sql.prepare("INSERT INTO reminders (endpoint, minute, user_id, updated_at) VALUES (?, 60, ?, ?)");
+  for (let n = 1; n < 60; n++) add.run(device(n), userId, Date.now());
+  await withPush(ok, async (tick) => {
+    const first = await tick("2026-11-24T01:00:00Z");
+    assert.equal(first.length, 40);
+    // The 20 left out are sent to by the next run, and nobody twice.
+    const second = await tick("2026-11-24T01:01:00Z");
+    assert.equal(second.length, 20);
+    assert.equal(new Set([...first, ...second]).size, 60);
+    assert.deepEqual(await tick("2026-11-24T01:02:00Z"), []);
+    env.MAX_REMINDED = "55";
+    assert.equal((await tick("2026-11-25T01:00:00Z")).length, 55);
+    env.MAX_REMINDED = "not a number";
+    assert.equal((await tick("2026-11-26T01:00:00Z")).length, 40);
+  });
+});
+
+test("a push endpoint belongs to the account that registered it last", async () => {
+  const first = await signIn();
+  const second = await signIn({ sub: "google-user-2" });
+  await remindAt(first, device("shared"), [60, 120]);
+  await remindAt(second, device("shared"), [61]);
+  const rows = env.DB.sql.prepare("SELECT minute, user_id FROM reminders").all();
+  assert.deepEqual(rows.map((r) => r.minute), [61]);
+  assert.equal(count("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?", rows[0].user_id), 1);
+  await withPush(ok, async (tick) => {
+    assert.deepEqual(await tick("2026-11-24T01:00:00Z"), []);
+    assert.deepEqual(await tick("2026-11-24T01:01:00Z"), [device("shared")]);
+  });
+  // Turning reminders off in one account turns them off for the browser.
+  await remindAt(first, device("shared"), []);
+  assert.equal(count("SELECT COUNT(*) AS n FROM reminders"), 0);
+});
+
+test("reminders with a time zone follow its clock and weekdays through daylight saving", async () => {
+  const token = await signIn();
+  const MONDAY = 1 << 1;
+  for (const zone of ["Mars/Phobos", "", 5, "x".repeat(65)]) assert.equal((await remindAt(token, device("ny"), [480], zone)).status, 400);
+  assert.equal((await remindAt(token, device("ny"), [[480, MONDAY]], "America/New_York")).status, 204);
+  assert.equal((await remindAt(token, device("tokyo"), [[120, MONDAY]], "Asia/Tokyo")).status, 204);
+  assert.equal((await remindAt(token, device("utc"), [[480, MONDAY]])).status, 204);
+  assert.deepEqual(env.DB.sql.prepare("SELECT zone FROM reminders ORDER BY endpoint").all().map((r) => r.zone), ["America/New_York", "Asia/Tokyo", null]);
+  await withPush(ok, async (tick) => {
+    // 02:00 on Monday in Tokyo is still Sunday in UTC.
+    assert.deepEqual(await tick("2027-01-10T17:00:00Z"), [device("tokyo")]);
+    assert.deepEqual(await tick("2027-01-11T08:00:00Z"), [device("utc")]);
+    assert.deepEqual(await tick("2027-01-11T13:00:00Z"), [device("ny")]);
+    assert.deepEqual(await tick("2027-01-12T13:00:00Z"), []);
+    // In summer New York is an hour closer to UTC; the reminder stays at 08:00 there.
+    assert.deepEqual(await tick("2027-07-12T12:00:00Z"), [device("ny")]);
+    assert.deepEqual(await tick("2027-07-12T13:00:00Z"), []);
+  });
+});
+
+test("the hourly sweep forgets devices that have not registered in 60 days", async () => {
+  const token = await signIn();
+  await remindAt(token, device("old"), [60]);
+  env.DB.sql.prepare("UPDATE reminders SET updated_at = ?").run(Date.now() - 61 * DAY);
+  await remindAt(token, device("new"), [60]);
+  await cron(Math.floor(Date.now() / 3_600_000) * 3_600_000);
+  assert.deepEqual(env.DB.sql.prepare("SELECT endpoint FROM reminders").all().map((r) => r.endpoint), [device("new")]);
+});
+
+test("a limit stops counting once it is reached", async () => {
+  const from = { headers: { "CF-Connecting-IP": "1.1.1.1" } };
+  for (let n = 0; n < 40; n++) await call("POST", "/passkey/challenge", from);
+  assert.equal(env.DB.sql.prepare("SELECT count FROM rate_limits").get().count, 30);
+});
+
+test("sign-in is limited per address and writes per account", async () => {
+  const from = (ip) => ({ headers: { "CF-Connecting-IP": ip }, body: { credential: "not.a.token" } });
+  for (let n = 0; n < 30; n++) assert.equal((await call("POST", "/session", from("1.1.1.1"))).status, 401);
+  assert.equal((await call("POST", "/session", from("1.1.1.1"))).status, 429);
+  assert.equal((await call("POST", "/session", from("2.2.2.2"))).status, 401);
+
+  const token = await signIn();
+  const other = await signIn({ sub: "google-user-2" });
+  for (let n = 0; n < 10; n++) assert.equal((await call("PUT", "/recovery", { token, bytes: enc("wrapped") })).status, 204);
+  assert.equal((await call("PUT", "/recovery", { token, bytes: enc("wrapped") })).status, 429);
+  assert.equal((await call("PUT", "/recovery", { token: other, bytes: enc("wrapped") })).status, 204);
+  let version = (await put(token, 0, "v")).version;
+  for (let n = 1; n < 60; n++) version = (await put(token, version, "v")).version;
+  assert.equal((await put(token, version, "v")).status, 429);
+  for (const [method, path] of [["PUT", "/reminders"], ["POST", "/link/feed"], ["PUT", "/link/share"]]) {
+    const statuses = [];
+    for (let n = 0; n < 61; n++) statuses.push((await call(method, path, { token, bytes: enc("x") })).status);
+    assert.equal(statuses.indexOf(429), 60, path);
+  }
+  assert.equal((await call("GET", "/vault", { token })).status, 200);
+});
+
+test("a session ends a year after it began, however often it was renewed", async () => {
+  const token = await signIn();
+  env.DB.sql.prepare("UPDATE sessions SET created_at = ?").run(Date.now() - 364 * DAY);
+  assert.equal((await call("GET", "/vault", { token })).status, 404);
+  env.DB.sql.prepare("UPDATE sessions SET created_at = ?").run(Date.now() - 366 * DAY);
+  assert.equal((await call("GET", "/vault", { token })).status, 401);
+  await signIn();
+  assert.equal(count("SELECT COUNT(*) AS n FROM sessions"), 1);
+  // A session with no start on record is not taken for an old one.
+  const unknown = await signIn();
+  env.DB.sql.exec("UPDATE sessions SET created_at = 0");
+  assert.equal((await call("GET", "/vault", { token: unknown })).status, 404);
+  await signIn();
+  assert.equal(count("SELECT COUNT(*) AS n FROM sessions"), 3);
+});
+
+test("deleting the account and replacing the recovery key need a fresh sign-in", async () => {
+  const token = await signIn();
+  env.DB.sql.prepare("UPDATE sessions SET created_at = ?").run(Date.now() - 11 * 60_000);
+  assert.equal((await call("PUT", "/recovery", { token, bytes: enc("wrapped") })).status, 403);
+  assert.equal((await call("DELETE", "/account", { token })).status, 403);
+  assert.equal(count("SELECT COUNT(*) AS n FROM users"), 1);
+  assert.equal(count("SELECT COUNT(*) AS n FROM recovery"), 0);
+});
+
+test("a new passkey account costs proof of work, checked before the cap on new accounts", async () => {
+  delete env.PASSKEY_WORK_BITS;
+  const passkey = await newPasskey();
+  const attempt = async (work) => {
+    const { challenge: value, workBits } = (await call("POST", "/passkey/challenge")).body;
+    assert.equal(workBits, 18);
+    return call("POST", "/passkey/register", { body: { credentialId: passkey.id, publicKey: passkey.publicKey, clientDataJSON: clientJson("webauthn.create", value), work: work?.(value) } });
+  };
+  assert.equal((await attempt()).status, 400);
+  assert.equal((await attempt(() => 7)).status, 400);
+  assert.equal((await attempt((value) => solve(`${value}x`, 18))).status, 400);
+  assert.equal(count("SELECT COUNT(*) AS n FROM users"), 0);
+  assert.equal(count("SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE 'all %'"), 0);
+  const made = await attempt((value) => solve(value, 18));
+  assert.equal(made.status, 200);
+  // Adding a passkey to an account one is signed in to costs nothing.
+  const value = await challenge();
+  const added = await call("POST", "/passkey/register", {
+    token: made.body.token,
+    body: { credentialId: "credential-second-0000", publicKey: passkey.publicKey, clientDataJSON: clientJson("webauthn.create", value) },
+  });
+  assert.equal(added.status, 200);
+});
+
+test("the hourly sweep removes passkey-only accounts that never saved anything in a week", async () => {
+  const idle = await register(await newPasskey("credential-idle-000000"));
+  const used = await register(await newPasskey("credential-used-000000"));
+  const fresh = await register(await newPasskey("credential-new-0000000"));
+  await put(used.body.token, 0, "mine");
+  const google = await signIn();
+  env.DB.sql.prepare("UPDATE users SET created_at = ? WHERE id != ?").run(Date.now() - 8 * DAY, fresh.body.userId);
+  await cron(Math.floor(Date.now() / 3_600_000) * 3_600_000);
+  assert.deepEqual(env.DB.sql.prepare("SELECT credential_id FROM passkeys ORDER BY credential_id").all().map((r) => r.credential_id), ["credential-new-0000000", "credential-used-000000"]);
+  assert.equal(count("SELECT COUNT(*) AS n FROM users"), 3);
+  assert.equal((await get(idle.body.token)).status, 401);
+  assert.equal((await get(used.body.token)).status, 200);
+  assert.equal((await get(fresh.body.token)).status, 404);
+  assert.equal((await get(google)).status, 404);
+});
+
+test("a Google sign-in token opens one session, and is forgotten once it has expired", async () => {
+  const credential = await idToken();
+  assert.equal((await call("POST", "/session", { body: { credential } })).status, 200);
+  assert.equal((await call("POST", "/session", { body: { credential } })).status, 401);
+  // The same token with its signature spelled another way is still the same token.
+  const [head, claims, signature] = credential.split(".");
+  assert.equal((await call("POST", "/session", { body: { credential: `${head}.${claims}.${signature}=` } })).status, 401);
+  const plain = await idToken({ jti: undefined });
+  assert.equal((await call("POST", "/session", { body: { credential: plain } })).status, 200);
+  assert.equal((await call("POST", "/session", { body: { credential: plain } })).status, 401);
+  assert.equal(count("SELECT COUNT(*) AS n FROM sessions"), 2);
+
+  const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  await cron(hour);
+  assert.equal(count("SELECT COUNT(*) AS n FROM used_tokens"), 2);
+  await cron(hour + 3 * 3_600_000);
+  assert.equal(count("SELECT COUNT(*) AS n FROM used_tokens"), 0);
+});
+
+test("of two requests registering one passkey at once, the second is told it is taken", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const passkey = await newPasskey();
+  assert.equal((await register(passkey)).status, 200);
+  // The second request checked before the first one stored the passkey.
+  const prepare = env.DB.prepare;
+  env.DB.prepare = (sql) => (sql.startsWith("SELECT 1 FROM passkeys") ? prepare("SELECT 1 WHERE ? IS NULL") : prepare(sql));
+  const second = await register(passkey);
+  assert.deepEqual([second.status, errors.mock.callCount()], [409, 0]);
+  assert.equal(count("SELECT COUNT(*) AS n FROM users"), 1);
+});
+
+test("a passkey ceremony run in another site's frame is refused", async () => {
+  const passkey = await newPasskey();
+  const value = await challenge();
+  const body = { credentialId: passkey.id, publicKey: passkey.publicKey, clientDataJSON: clientJson("webauthn.create", value, ORIGIN, { crossOrigin: true }), work: solve(value) };
+  assert.equal((await call("POST", "/passkey/register", { body })).status, 401);
+  assert.equal((await call("POST", "/passkey/register", { body: { ...body, clientDataJSON: clientJson("webauthn.create", value, ORIGIN, { crossOrigin: false }) } })).status, 200);
+});
+
+test("production answers only the app's own origin; localhost is for the dev environment", () => {
+  const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  const [production, dev] = toml.split("[env.dev.vars]");
+  assert.match(production, /^ALLOWED_ORIGINS = "https:\/\/joaquinangelino\.github\.io"$/m);
+  assert.doesNotMatch(production.replace(/^#.*$/gm, ""), /localhost/);
+  assert.match(dev, /^ALLOWED_ORIGINS = ".*http:\/\/localhost:8765.*"$/m);
+});
+
+test("a write keeps the envelope it replaced, readable only by its account and gone with it", async () => {
+  const token = await signIn();
+  const other = await signIn({ sub: "google-user-2" });
+  assert.deepEqual((await call("GET", "/vault/history", { token })).body, []);
+  const v1 = (await put(token, 0, "one")).version;
+  assert.deepEqual((await call("GET", "/vault/history", { token })).body, []);
+  const v2 = (await put(token, v1, "two!")).version;
+  const v3 = (await put(token, v2, "three")).version;
+  // A refused write replaces nothing.
+  assert.equal((await put(token, v1, "stale")).status, 409);
+  const list = (await call("GET", "/vault/history", { token })).body;
+  assert.deepEqual(list.map((x) => [x.version, x.size]).sort(), [[v1, 3], [v2, 4]].sort());
+  assert.ok(list.every((x) => Math.abs(x.savedAt - Date.now()) < 60_000));
+  const old = await call("GET", `/vault/history/${v1}`, { token });
+  assert.deepEqual([old.status, old.version, old.data], [200, v1, "one"]);
+  assert.equal((await call("GET", `/vault/history/${v3}`, { token })).status, 404);
+  assert.equal((await call("GET", "/vault/history")).status, 401);
+  assert.equal((await call("GET", `/vault/history/${v1}`)).status, 401);
+  assert.deepEqual((await call("GET", "/vault/history", { token: other })).body, []);
+  assert.equal((await call("GET", `/vault/history/${v1}`, { token: other })).status, 404);
+  assert.equal((await call("DELETE", "/account", { token })).status, 204);
+  assert.equal(count("SELECT COUNT(*) AS n FROM vault_history"), 0);
+});
+
+test("history keeps the newest three envelopes and the last of each earlier day, ten at most", async () => {
+  const token = await signIn();
+  const start = Date.parse("2026-11-01T10:00:00Z");
+  const written = env.DB.sql.prepare("UPDATE vaults SET updated_at = ?");
+  let version = (await put(token, 0, "0")).version;
+  const versions = [];
+  // Five writes a day, an hour apart, for eleven days.
+  for (let n = 0; n < 55; n++) {
+    written.run(start + Math.floor(n / 5) * DAY + (n % 5) * 3_600_000);
+    versions.push(version);
+    version = (await put(token, version, String(n + 1))).version;
+  }
+  const kept = (await call("GET", "/vault/history", { token })).body.map((x) => x.version);
+  const lastOfDay = (day) => versions[day * 5 + 4];
+  assert.deepEqual(kept, [versions[54], versions[53], versions[52], ...[9, 8, 7, 6, 5, 4, 3].map(lastOfDay)]);
+  assert.equal((await call("GET", `/vault/history/${lastOfDay(3)}`, { token })).data, "19");
+});
+
+test("a challenge asked with a session too old to add a passkey is refused before any passkey is made", async () => {
+  const token = await signIn();
+  assert.equal((await call("POST", "/passkey/challenge", { token })).status, 200);
+  env.DB.sql.exec("UPDATE sessions SET created_at = created_at - 3600000");
+  assert.equal((await call("POST", "/passkey/challenge", { token })).status, 403);
+  assert.equal((await call("POST", "/passkey/challenge")).status, 200);
 });

@@ -14,20 +14,27 @@ export function fakeD1() {
     all: async () => ({ results: db.prepare(sql).all(...args) }),
     run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } }),
   });
+  let queue = Promise.resolve();
   return {
     sql: db,
     prepare: (sql) => statement(sql),
-    async batch(list) {
-      db.exec("BEGIN");
-      try {
-        const out = [];
-        for (const s of list) out.push(await s.run());
-        db.exec("COMMIT");
-        return out;
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
+    // One at a time, as D1 runs them: two batches started together must not share a transaction.
+    batch(list) {
+      const run = async () => {
+        db.exec("BEGIN");
+        try {
+          const out = [];
+          for (const s of list) out.push(await s.run());
+          db.exec("COMMIT");
+          return out;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      };
+      const result = queue.then(run);
+      queue = result.catch(() => {});
+      return result;
     },
   };
 }

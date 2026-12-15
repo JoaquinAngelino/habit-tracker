@@ -3,9 +3,6 @@ import assert from "node:assert/strict";
 import { emptyData, reminderTimes, reminderPlan } from "../src/lib.js";
 
 const TODAY = "2026-11-24"; // a Tuesday
-const NOON = new Date(2026, 10, 24, 12);
-const offset = NOON.getTimezoneOffset();
-const utcMinute = (time) => (((+time.slice(0, 2) * 60 + +time.slice(3, 5) + offset) % 1440) + 1440) % 1440;
 
 test("reminder times take in open tasks with a time and the evening check", () => {
   const tasks = [
@@ -13,8 +10,31 @@ test("reminder times take in open tasks with a time and the evening check", () =
     { id: "b", time: "10:00", due: TODAY, done: TODAY },
     { id: "c", time: "11:00" },
   ];
-  const minutes = reminderTimes([], NOON, { tasks, nudge: "21:00" }).map((x) => (Array.isArray(x) ? x[0] : x));
-  assert.deepEqual(minutes.sort((a, b) => a - b), [utcMinute("09:00"), utcMinute("21:00")].sort((a, b) => a - b));
+  assert.deepEqual(reminderTimes([], { tasks, nudge: "21:00" }), [540, 1260]);
+  // A task that does not repeat reminds on the weekday it is due: Tuesday is bit 2, Sunday being bit 0.
+  assert.deepEqual(reminderTimes([], { tasks: [{ id: "d", time: "09:00", due: TODAY }] }), [[540, 1 << 2]]);
+});
+
+const daily = { id: "h", name: "Habit", type: "check", start: "2026-01-01" };
+
+test("reminder times are minutes of the local day on local weekdays, whatever the device's offset", (t) => {
+  const zone = process.env.TZ;
+  t.after(() => (zone === undefined ? delete process.env.TZ : (process.env.TZ = zone)));
+  const at = (time, more = {}) => ({ ...daily, time, ...more });
+  // Habit weekdays count from Monday; the bits sent count from Sunday.
+  const habits = [at("07:30"), at("07:30", { days: [0] }), at("02:00", { days: [0, 6] }), at("09:00", { days: [0], every: 2 }), at("")];
+  const results = ["Asia/Kolkata", "America/Los_Angeles", "Pacific/Kiritimati", "UTC"].map((name) => {
+    process.env.TZ = name;
+    // The offset really did change, so equal results cannot come from the zone being ignored.
+    return [new Date(2026, 10, 24, 12).getTimezoneOffset(), reminderTimes(habits)];
+  });
+  assert.equal(new Set(results.map(([offset]) => offset)).size, 4);
+  for (const [, times] of results) assert.deepEqual(times, [[120, 0b11], 450, 540]);
+});
+
+test("a time that is not a real HH:MM is left out", () => {
+  const times = ["7:30", "0730", "24:00", "12:60", 730, null, "23:59"].map((time) => ({ ...daily, time }));
+  assert.deepEqual(reminderTimes(times, { nudge: "25:00" }), [1439]);
 });
 
 function sample() {

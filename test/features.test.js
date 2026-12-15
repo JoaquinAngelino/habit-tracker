@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyData, applyOp, replay, merge, normalize, streak, rate, isOff, isDone, level, addMonths, nextDue, completeTask, monthlyDates, repeating, weeklyDates, reopenTask, rescheduled, isUpcoming, sortTasks, timerMinutes, recentLevels, queue, hasData, reminderTimes } from "../src/lib.js";
+import { emptyData, applyOp, replay, merge, normalize, streak, rate, isOff, isDone, level, addMonths, nextDue, completeTask, monthlyDates, repeating, weeklyDates, reopenTask, rescheduled, isUpcoming, sortTasks, timerMinutes, recentLevels, queue, hasData } from "../src/lib.js";
 import { weekdayPattern, correlations, moodLinks, sharedProgress, SHARED_WEEKS } from "../src/insights.js";
 import { toIcs } from "../src/ics.js";
 import { parseCsv, fromCsv, fromJson, importFile } from "../src/importer.js";
@@ -300,13 +300,14 @@ test("weekday pattern shows which days a habit gets done", () => {
   assert.equal(pattern[1], 1); // today, a Tuesday, is still open and left out
 });
 
-test("avoid habits are left out of links between habits and with mood", () => {
+test("avoid habits take part in links between habits and with mood, read as clean days", () => {
   const run = { ...daily, id: "a", name: "Run" };
   const smoking = { ...daily, id: "s", name: "Smoking", type: "avoid" };
   const data = dataWith([run, smoking], range(1, 23, (i) => (i % 2 ? { a: 1 } : { s: 1 })));
   for (let i = 0; i < 23; i++) data.days[`2026-11-${String(1 + i).padStart(2, "0")}`] = { mood: i % 2 ? 4 : 2 };
-  assert.deepEqual(correlations(data, [run, smoking], TODAY), []);
-  assert.deepEqual(moodLinks(data, [run, smoking], TODAY).map((m) => m.habit.id), ["a"]);
+  const [pair] = correlations(data, [run, smoking], TODAY);
+  assert.deepEqual([pair.a.id, pair.b.id, pair.avoidB], ["a", "s", true]);
+  assert.deepEqual(moodLinks(data, [run, smoking], TODAY).map((m) => m.habit.id), ["a", "s"]);
 });
 
 test("correlations find habits done on the same days", () => {
@@ -427,17 +428,6 @@ test("a share link's key opens what it sealed, and no other key does", async () 
   const sealed = await sealWithKey("streaks", key);
   assert.equal(await openWithKey(sealed, key), "streaks");
   await assert.rejects(openWithKey(sealed, newKey()), { name: "OperationError" });
-});
-
-test("reminder times become minutes of the UTC day, on the UTC weekdays they are due", (t) => {
-  const zone = process.env.TZ;
-  t.after(() => (zone === undefined ? delete process.env.TZ : (process.env.TZ = zone)));
-  // Five and a half hours ahead of UTC, so a wrong sign or a dropped half hour shows.
-  process.env.TZ = "Asia/Kolkata";
-  const at = (time, more = {}) => ({ ...daily, time, ...more });
-  // 02:00 on a Monday here is 20:30 on Sunday in UTC, bit 0.
-  const habits = [at("07:30"), at("07:30", { days: [0] }), at("02:00", { days: [0] }), at("09:00", { days: [0], every: 2 }), at("")];
-  assert.deepEqual(reminderTimes(habits, new Date(2026, 10, 24, 12)), [120, 210, [1230, 1]]);
 });
 
 test("CSV import reads check-in logs and exports that mark each entry completed or skipped", () => {

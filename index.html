@@ -47,6 +47,7 @@
         <p id="noneHint" class="hint" data-i18n="noneHint"></p>
         <div id="accountBlock" class="setting">
           <p id="accountHint" class="hint" data-i18n="accountHint"></p>
+          <p id="freshHint" class="hint" role="status" data-i18n="errFreshSignIn" hidden></p>
           <div id="googleButton"></div>
           <div id="passkeyButtons" class="row"></div>
           <div id="signedIn" class="setting" hidden>
@@ -54,6 +55,7 @@
             <p class="hint" data-i18n="signOutHint"></p>
             <div id="accountActions" class="row"></div>
             <div id="accountOptions" class="setting"></div>
+            <div id="recoveryCode" class="setting" hidden></div>
           </div>
         </div>
       </div>
@@ -62,10 +64,14 @@
     <section id="passphraseBlock" class="lane" data-tone="muted" aria-labelledby="settingsEncryptionTitle">
       <div class="lane-head"><h2 id="settingsEncryptionTitle" class="lane-title" data-i18n="settingsEncryption">Encryption</h2></div>
       <div class="rows setting-body">
-        <label class="field">
-          <span class="field-label" data-i18n="passphrase">Passphrase</span>
-          <input id="passphrase" type="password" autocomplete="off" spellcheck="false">
-        </label>
+        <div class="field">
+          <label class="field-label" for="passphrase" data-i18n="passphrase">Passphrase</label>
+          <div class="row">
+            <input id="passphrase" type="password" autocomplete="off" spellcheck="false">
+            <button id="showPassphrase" type="button" class="btn-text btn-small" aria-pressed="false" data-i18n="show" data-i18n-label="showPassphrase">Show</button>
+          </div>
+        </div>
+        <p id="passphraseWeak" class="hint" role="status" data-i18n="passphraseWeak" hidden></p>
         <p id="passphraseHint" class="hint" data-i18n="passphraseHint"></p>
         <label class="check">
           <input id="remember" type="checkbox">
@@ -120,6 +126,7 @@
           </select>
         </label>
         <button id="installApp" type="button" class="btn" data-i18n="installApp" hidden>Install app</button>
+        <p id="installHint" class="hint" data-i18n="installIos" hidden></p>
       </div>
     </section>
 

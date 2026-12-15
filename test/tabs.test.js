@@ -106,3 +106,23 @@ test("signing out in a tab that was in the background does not bring its data ba
   await a.store.sync();
   assert.deepEqual(ids(a.store), []);
 });
+
+test("two tabs editing before either hears of the other both keep their edits", async () => {
+  const a = await openTab();
+  const b = await openTab();
+  a.store.commit(task("a"));
+  b.store.commit(task("b"));
+  const fresh = await openTab();
+  assert.deepEqual(ids(fresh.store), ["a", "b"]);
+});
+
+test("a tab folding its edits away leaves the ones another tab made meanwhile", async () => {
+  const c = await openTab();
+  const d = await openTab();
+  c.store.commit(task("c"));
+  const folding = c.store.sync();
+  d.store.commit(task("d"));
+  await folding;
+  const fresh = await openTab();
+  assert.deepEqual(ids(fresh.store), ["c", "d"]);
+});

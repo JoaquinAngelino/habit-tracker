@@ -2,6 +2,28 @@
 
 Versions follow [semantic versioning](https://semver.org): a major version for changes that older devices or exported files can't follow, a minor one for new features, a patch for fixes.
 
+## 1.1.0 — 2026-12-14
+
+New: unit conversion; task priority, labels, linked habit and reminder time; reminders that name what is still open, with an evening check; changing the passphrase; restoring one of the earlier copies the server now keeps; undo for imports; avoid habits in Patterns, with the days behind each pattern shown; an offer to reload when a new version is ready.
+
+Fixed, from a review of the whole app:
+
+- Data: a visit where the browser could not read its storage no longer replaces the device's copy; edits to different fields of one habit or task on two devices both stay, and an edit no longer brings back something deleted elsewhere; two tabs keep each other's edits; an older file handed back by the server is merged, not taken; "Sign out and discard" discards; a task's title typed just before finishing it is kept; removing a habit's only session clears the day.
+- Figures: a weekly or monthly habit's first, partial period asks for its share of the target; patterns need enough days on each side; percentages never round to 0% or 100%; best and worst periods ignore nearly empty ones; converted units judge past days as before.
+- Reminders: times follow the device's time zone through clock changes and travel; one that arrives late, early or around midnight still says what it is for; a later one no longer silently replaces an earlier one; signing out always stops them.
+- Service worker: each version's files are cached together, so a new page never runs old scripts.
+- Sync: edits to different fields of one goal or break on two devices both stay. A new encrypted file seals its header with the data (format 4); a file made before keeps its format, so devices still on 1.0.0 open it.
+- Settings: a short passphrase is warned about as it is typed; deleting the account, a new recovery code and passkey changes ask for the sign-in they need in place and then go on.
+- Undo takes back one change at a time, newest first.
+- Passkeys: adding one from a session too old for it is refused before the browser makes a passkey that would open nothing.
+- Reminders: devices a full run leaves out are sent to by the next ones.
+- Metrics file: a `clean_unit` column says whether an avoid habit's clean figures count days, weeks or months.
+- Code: the interface is split into one module per area.
+- Server: rate limits, bounded request sizes, an end to sessions after a year, and sign-in tokens that work once.
+- Accessibility and wording: contrast, touch sizes, focus after each action, safe-area insets, and Spanish corrections.
+
+Migration `0006` and the worker go out before this version of the app.
+
 ## 1.0.0 — 2026-11-29
 
 The first numbered version: daily, weekly, monthly, amount, timer and avoid habits; sessions with a minimum and custom measures; breaks and days off; goals by total, rate or beating the last period; Progress with Overview, By habit, Performance and Journal; day tags, notes and events; tasks; encrypted sync with an account; share links and a calendar feed; English and Spanish.

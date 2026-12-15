@@ -6,7 +6,9 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 // Format 3 layout: format byte, iterations (uint32), 16-byte salt, 12-byte IV, then AES-GCM over gzipped JSON.
+// Format 4 is the same, with the bytes before the IV authenticated along with the data.
 const FORMAT = 3;
+export const SEALED_FORMAT = 4;
 const SALT_AT = 5;
 const IV_AT = SALT_AT + 16;
 const IV_BYTES = 12;
@@ -38,13 +40,14 @@ export async function deriveKey(passphrase, salt, iterations) {
   );
 }
 
-export async function seal(value, key, salt, iterations) {
+// `format` 3 is kept for a file older versions of the app still open on other devices.
+export async function seal(value, key, salt, iterations, format = SEALED_FORMAT) {
   const head = new Uint8Array(IV_AT);
-  head[0] = FORMAT;
+  head[0] = format;
   new DataView(head.buffer).setUint32(1, iterations);
   head.set(salt, SALT_AT);
   // Compressed before encrypting, since ciphertext does not compress.
-  return encrypt(key, await packJson(value), head);
+  return encrypt(key, await packJson(value), head, format === SEALED_FORMAT ? head : undefined);
 }
 
 const unrecognized = () => Object.assign(new Error("Unrecognized data file format"), { code: "errFormat" });
@@ -67,21 +70,22 @@ function parseEnvelope(bytes) {
     if (![1, 2].includes(e?.v) || e.kdf !== "PBKDF2-SHA256" || !e.salt || !e.iv || !e.data) throw unrecognized();
     return { v: e.v, iterations: e.iterations, salt: fromB64(e.salt), iv: fromB64(e.iv), data: fromB64(e.data) };
   }
-  if (bytes[0] !== FORMAT || bytes.length <= HEADER) throw unrecognized();
+  if (![FORMAT, SEALED_FORMAT].includes(bytes[0]) || bytes.length <= HEADER) throw unrecognized();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return { v: FORMAT, iterations: view.getUint32(1), salt: bytes.slice(SALT_AT, IV_AT), iv: bytes.slice(IV_AT, HEADER), data: bytes.slice(HEADER) };
+  return { v: bytes[0], head: bytes.slice(0, IV_AT), iterations: view.getUint32(1), salt: bytes.slice(SALT_AT, IV_AT), iv: bytes.slice(IV_AT, HEADER), data: bytes.slice(HEADER) };
 }
 
 export async function unseal(envelope, key) {
-  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: envelope.iv }, key, envelope.data));
+  const sealed = envelope.v === SEALED_FORMAT && { additionalData: envelope.head };
+  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: envelope.iv, ...sealed }, key, envelope.data));
   // Format 1 was not compressed.
   return envelope.v === 1 ? JSON.parse(decoder.decode(plain)) : unpackJson(plain);
 }
 
 // The IV, then the AES-GCM ciphertext.
-async function encrypt(key, plain, prefix = new Uint8Array()) {
+async function encrypt(key, plain, prefix = new Uint8Array(), additionalData) {
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, ...(additionalData && { additionalData }) }, key, plain));
   const out = new Uint8Array(prefix.length + IV_BYTES + data.length);
   out.set(prefix);
   out.set(iv, prefix.length);
@@ -95,12 +99,20 @@ const decrypt = async (key, bytes) =>
 // A short text sealed under a secret of its own: a 16-byte salt, then as `encrypt` leaves it.
 const WRAP_IV_AT = 16;
 
+// Padded with zero bytes to a fixed size, so the length of what is sealed does not show how long the text is.
+const WRAP_BLOCK = 256;
+
 export async function wrap(text, secret) {
   const salt = newSalt();
-  return encrypt(await deriveKey(secret, salt, ITERATIONS), encoder.encode(text), salt);
+  const plain = encoder.encode(text);
+  const padded = new Uint8Array(Math.ceil((plain.length + 1) / WRAP_BLOCK) * WRAP_BLOCK);
+  padded.set(plain);
+  return encrypt(await deriveKey(secret, salt, ITERATIONS), padded, salt);
 }
 
-export const unwrap = async (bytes, secret) => decrypt(await deriveKey(secret, bytes.slice(0, WRAP_IV_AT), ITERATIONS), bytes.slice(WRAP_IV_AT));
+// Ones sealed before padding have no zero byte to stop at.
+export const unwrap = async (bytes, secret) =>
+  (await decrypt(await deriveKey(secret, bytes.slice(0, WRAP_IV_AT), ITERATIONS), bytes.slice(WRAP_IV_AT))).split("\0")[0];
 
 // A share link's key is random already, so it is used as it is.
 export const newKey = () => toB64url(crypto.getRandomValues(new Uint8Array(32)));

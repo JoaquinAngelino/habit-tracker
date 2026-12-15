@@ -1,4 +1,4 @@
-import { addDays, addMonths, daysBetween, dayNumber, earlier, later, mean, isAmount, isTracked, periodsOf, countsTowardRate, lastDay, lifeStart, habitAt, PERIODS, MIN_DATE, sessionValue, sessionItems, measureOf, validRatio } from "./lib.js";
+import { addDays, addMonths, daysBetween, dayNumber, earlier, later, mean, isAmount, isTracked, periodsOf, periodOf, countsTowardRate, lastDay, lifeStart, habitAt, PERIODS, MIN_DATE, sessionValue, sessionItems, measureOf, validRatio } from "./lib.js";
 
 export const UNITS = ["day", "week", "month", "year", "custom"];
 const COMPARES = ["previous", "lastYear", "average", "best"];
@@ -50,9 +50,32 @@ export function comparisonRanges(unit, range, mode, { full = false } = {}) {
   return others.map((other) => ({ ...other, cut: full ? other.to : matchingCut(unit, range, other) }));
 }
 
+// A rate short of all never rounds up to 100%, nor one above none down to 0%.
+export const shownRate = (r) => (r > 0 && r < 1 ? Math.min(0.99, Math.max(0.01, r)) : r);
+
+// Every habit's log and session entries, gathered in one pass for `habitFacts`.
+export function logIndex(data) {
+  const index = { log: new Map(), sessions: new Map() };
+  for (const name of ["log", "sessions"]) {
+    for (const [date, day] of Object.entries(data[name] ?? {})) {
+      for (const [id, v] of Object.entries(day ?? {})) {
+        if (!index[name].has(id)) index[name].set(id, []);
+        index[name].get(id).push([date, v]);
+      }
+    }
+  }
+  return index;
+}
+
+const entriesOf = (data, name, id, index) =>
+  index ? index[name].get(id) ?? [] : Object.entries(data[name] ?? {}).filter(([, day]) => day?.[id] != null).map(([date, day]) => [date, day[id]]);
+
+const CLEAN_UNITS = { week: 1, month: 2 };
+
 // A week or month counts on the day its target was met, else its last day, so cut ranges compare the same periods.
-// A day still open today and not done yet is `pending`.
-export function habitFacts(data, habit, today) {
+// A day still open today and not done yet is `pending`. `avoid` is 1 on an avoid day, 2 with a daily limit, 3 in a
+// limit's week or month; `cleanPeriod` holds such a week or month by its unit, negative when it slipped.
+export function habitFacts(data, habit, today, index) {
   const start = lifeStart(habit);
   const end = lastDay(data, habit, today);
   if (start > end) return null;
@@ -70,43 +93,52 @@ export function habitFacts(data, habit, today) {
     run: new Uint32Array(n),
     periodDue: new Uint8Array(n),
     periodDone: new Uint8Array(n),
+    cleanPeriod: new Int8Array(n),
+    periodRun: new Uint32Array(n),
+    open: end === today ? n - 1 : -1,
     values: new Float64Array(n),
     sessions: new Uint16Array(n),
     cumDue: new Int32Array(n + 1),
     cumDone: new Int32Array(n + 1),
   };
-  for (const [date, day] of Object.entries(data.log)) {
-    const v = Number(day[habit.id]);
+  for (const [date, raw] of entriesOf(data, "log", habit.id, index)) {
+    const v = Number(raw);
     if (v > 0 && Number.isFinite(v) && date >= start && date <= end) fact.values[daysBetween(start, date)] = v;
   }
   // Tracked sessions count by what they measured, not by how many there were.
-  for (const [date, day] of Object.entries(data.sessions ?? {})) {
-    const list = day[habit.id];
+  for (const [date, list] of entriesOf(data, "sessions", habit.id, index)) {
     if (!list?.length || date < start || date > end || !isTracked(habitAt(habit, date))) continue;
     const i = daysBetween(start, date);
     fact.values[i] = list.reduce((a, b) => a + sessionValue(b), 0);
     fact.sessions[i] = list.length;
   }
   for (const x of periodsOf(data, habit, start, end)) {
-    const counts = countsTowardRate(x, today);
     const avoid = x.rule.type === "avoid";
+    // An avoid habit's open day or period is clean only once it ends; a slip in it counts at once.
+    const counts = countsTowardRate(x, today) && !(avoid && x.met && x.end >= today);
     if (x.unit !== "day") {
-      if (avoid) for (let d = later(x.start, start); d <= earlier(x.end, end); d = addDays(d, 1)) fact.avoid[daysBetween(start, d)] = 1;
+      if (avoid) {
+        for (let d = later(x.start, start); d <= earlier(x.end, end); d = addDays(d, 1)) if (habitAt(habit, d).type === "avoid") fact.avoid[daysBetween(start, d)] = 3;
+      }
       if (!counts) continue;
       const i = Math.max(0, daysBetween(start, earlier(x.on, end)));
       fact.periodDue[i]++;
       if (x.met) fact.periodDone[i]++;
       else if (avoid) fact.slips[i]++;
+      if (avoid) {
+        fact.cleanPeriod[i] = CLEAN_UNITS[x.unit] * (x.met ? 1 : -1);
+        fact.periodRun[i] = x.run;
+      }
       continue;
     }
     const i = daysBetween(start, x.start);
-    fact.avoid[i] = avoid ? 1 : 0;
+    fact.avoid[i] = avoid ? (x.rule.limit > 0 ? 2 : 1) : 0;
     if (avoid && !x.met) fact.slips[i] = 1;
     fact.run[i] = x.run;
     if (counts) {
       fact.due[i] = 1;
       fact.done[i] = x.met ? 1 : 0;
-    } else if (!x.off && x.end >= today) fact.pending[i] = 1;
+    } else if (!avoid && !x.off && x.end >= today) fact.pending[i] = 1;
   }
   for (let i = 0; i < n; i++) {
     fact.cumDue[i + 1] = fact.cumDue[i] + fact.due[i] + fact.periodDue[i];
@@ -125,20 +157,39 @@ function span(fact, fromN, toN) {
 
 const spanOf = (fact, from, to) => span(fact, dayNumber(from), dayNumber(to));
 
-// Runs count days only and restart where the habit's type changed.
+// Runs restart where the habit's type changed. The longest run counts days only; an avoid habit's clean count and
+// clean run are in `cleanUnit`, the days, weeks or months its limit is set by at the end of the range.
 function habitFigures(fact, from, to) {
   const { first, last } = spanOf(fact, from, to);
-  const row = { habit: fact.habit, rule: habitAt(fact.habit, earlier(to, fact.end)), due: 0, done: 0, total: 0, dueTotal: 0, bestDay: 0, dailyDue: 0, slips: 0, clean: 0, longest: 0, longestClean: 0, daysLogged: 0, sessions: 0, measured: 0 };
+  const rule = habitAt(fact.habit, earlier(to, fact.end));
+  const cleanUnit = rule.type === "avoid" ? periodOf(rule) : null;
+  const unitCode = CLEAN_UNITS[cleanUnit] ?? 0;
+  const row = { habit: fact.habit, rule, cleanUnit, due: 0, done: 0, total: 0, dueTotal: 0, bestDay: 0, dailyDue: 0, slips: 0, clean: 0, longest: 0, longestClean: 0, daysLogged: 0, sessions: 0, measured: 0 };
   let count = 0;
   let clean = 0;
   let run = -1;
+  let cleanPeriods = 0;
+  let periodRun = -1;
   for (let i = first; i <= last; i++) {
     const v = fact.values[i];
+    const avoid = fact.avoid[i];
     row.slips += fact.slips[i];
-    if (!fact.avoid[i] && v) {
-      row.daysLogged++;
+    // What an avoid habit logs is an amount only under a limit, and never a check-in.
+    if (avoid !== 1 && v) {
+      if (!avoid) row.daysLogged++;
       row.total += v;
       row.bestDay = Math.max(row.bestDay, v);
+    }
+    if (avoid === 3 && i !== fact.open) {
+      row.dailyDue++;
+      row.dueTotal += v;
+    }
+    if (unitCode && Math.abs(fact.cleanPeriod[i]) === unitCode) {
+      if (fact.periodRun[i] !== periodRun) cleanPeriods = 0;
+      periodRun = fact.periodRun[i];
+      cleanPeriods = fact.cleanPeriod[i] > 0 ? cleanPeriods + 1 : 0;
+      if (cleanPeriods) row.clean++;
+      row.longestClean = Math.max(row.longestClean, cleanPeriods);
     }
     if (fact.sessions[i]) {
       row.sessions += fact.sessions[i];
@@ -151,7 +202,12 @@ function habitFigures(fact, from, to) {
     if (fact.done[i]) row.done++;
     if (fact.run[i] !== run) count = clean = 0;
     run = fact.run[i];
-    if (fact.avoid[i]) {
+    if (avoid) {
+      if (avoid === 2) {
+        row.dailyDue++;
+        row.dueTotal += v;
+      }
+      if (unitCode) continue;
       clean = fact.done[i] ? clean + 1 : 0;
       row.clean += fact.done[i];
       row.longestClean = Math.max(row.longestClean, clean);
@@ -168,7 +224,8 @@ function habitFigures(fact, from, to) {
   return { row, first, last };
 }
 
-// A day is perfect when every habit due, avoid habits included, was done and nothing is still pending.
+// A day is perfect when every habit due, avoid habits included, was done and nothing is still pending. An avoid
+// habit's open day is not due yet. `clean` and `longestClean` count days, so weekly and monthly limits stay out.
 export function measure(data, facts, range) {
   const { cut } = range;
   const from = later(range.from, MIN_DATE);
@@ -213,8 +270,9 @@ export function measure(data, facts, range) {
   const done = sum("done");
   const doneTasks = data.tasks.filter((x) => x.done && x.done >= from && x.done <= cut);
   const dated = doneTasks.filter((x) => x.due);
-  const best = (key) => {
-    const row = rows.reduce((a, b) => (b[key] > (a?.[key] ?? 0) ? b : a), null);
+  const inDays = rows.filter((r) => !CLEAN_UNITS[r.cleanUnit]);
+  const best = (key, list = rows) => {
+    const row = list.reduce((a, b) => (b[key] > (a?.[key] ?? 0) ? b : a), null);
     return row ? { habit: row.habit, count: row[key] } : null;
   };
   return {
@@ -229,9 +287,9 @@ export function measure(data, facts, range) {
     activeDays,
     checkins: sum("daysLogged"),
     slips: sum("slips"),
-    clean: sum("clean"),
+    clean: inDays.reduce((n, r) => n + r.clean, 0),
     longest: best("longest"),
-    longestClean: best("longestClean"),
+    longestClean: best("longestClean", inDays),
     top: best("daysLogged"),
     mood: mean(moods),
     energy: mean(energies),
@@ -251,19 +309,24 @@ export const RUN_KPIS = new Set(["longest", "longestClean"]);
 
 export const kpiValue = (m, key) => (RUN_KPIS.has(key) ? m[key]?.count ?? 0 : m[key]);
 
+const rateOf = ({ due, done }) => (due ? done / due : null);
 const meanOf = (values) => mean(values.filter((v) => v != null));
+const total = (list, key) => list.reduce((n, x) => n + x[key], 0);
 
+// Each figure's mean; a rate is everything done over everything due, so it agrees with the counts beside it.
 export function averageMeasure(measures) {
   if (measures.length === 1) return measures[0];
   const out = { from: measures.at(-1).from, cut: measures[0].cut, average: true };
   for (const key of [...KPIS, "due"]) out[key] = meanOf(measures.map((m) => kpiValue(m, key)));
+  out.rate = rateOf({ due: total(measures, "due"), done: total(measures, "done") });
   out.clean = meanOf(measures.map((m) => m.clean));
   for (const key of RUN_KPIS) out[key] = out[key] == null ? null : { habit: null, count: out[key] };
   const ids = new Map();
   for (const m of measures) for (const r of m.rows) ids.set(r.habit.id, [...(ids.get(r.habit.id) ?? []), r]);
   out.rows = [...ids.values()].map((rows) => {
-    const row = { habit: rows[0].habit, rule: rows[0].rule };
-    for (const key of ["due", "done", "total", "slips", "clean", "longest", "longestClean", "rate", "average", "bestDay", "daysLogged", "sessions", "measured", "perSession"]) row[key] = meanOf(rows.map((r) => r[key]));
+    const row = { habit: rows[0].habit, rule: rows[0].rule, cleanUnit: rows[0].cleanUnit };
+    for (const key of ["due", "done", "total", "slips", "clean", "longest", "longestClean", "average", "bestDay", "daysLogged", "sessions", "measured", "perSession"]) row[key] = meanOf(rows.map((r) => r[key]));
+    row.rate = rateOf({ due: total(rows, "due"), done: total(rows, "done") });
     return row;
   });
   return out;
@@ -296,8 +359,19 @@ function totalsOver(facts, from, to) {
   return { due, done };
 }
 
-const rateOf = ({ due, done }) => (due ? done / due : null);
-const rateOver = (facts, r) => rateOf(totalsOver(facts, r.from, r.to));
+// Whole past periods with at least half as much due as the fullest, so a first week of one day is neither the
+// best nor the worst.
+function ratedRanges(unit, facts, before) {
+  const all = [];
+  let most = 0;
+  for (const range of pastRanges(unit, facts, before)) {
+    const { due, done } = totalsOver(facts, range.from, range.to);
+    if (!due) continue;
+    most = Math.max(most, due);
+    all.push({ range, due, rate: done / due });
+  }
+  return all.filter((x) => x.due * 2 >= most);
+}
 
 // A range's rate alone, from the running totals, for callers that need nothing else `measure` gives.
 export const rateIn = (facts, range) => rateOf(totalsOver(facts, range.from, range.cut));
@@ -305,9 +379,8 @@ export const rateIn = (facts, range) => rateOf(totalsOver(facts, range.from, ran
 // The past period with the best rate, the latest on a tie, cut like `range` unless `full`.
 export function bestRange(data, facts, unit, range, { full = false } = {}) {
   let best = null;
-  for (const r of pastRanges(unit, facts, range.from)) {
-    const value = rateOver(facts, r);
-    if (value != null && (!best || value >= best.value)) best = { whole: r, value };
+  for (const { range: r, rate: value } of ratedRanges(unit, facts, range.from)) {
+    if (!best || value >= best.value) best = { whole: r, value };
   }
   if (!best) return null;
   const cut = { ...best.whole, cut: full ? best.whole.to : matchingCut(unit, range, best.whole) };
@@ -338,13 +411,11 @@ export const yearEarlier = (unit, ranges) => ranges.map((r) => {
   return { ...other, cut: matchingCut(unit, r, other) };
 });
 
-// A habit's best and worst whole periods with anything due, the latest on a tie.
+// A habit's best and worst whole periods with enough due, the latest on a tie.
 export function habitExtremes(fact, unit, before) {
   let best = null;
   let worst = null;
-  for (const r of pastRanges(unit, [fact], before)) {
-    const rate = rateOver([fact], r);
-    if (rate == null) continue;
+  for (const { range: r, rate } of ratedRanges(unit, [fact], before)) {
     if (!best || rate >= best.rate) best = { ...r, rate };
     if (!worst || rate <= worst.rate) worst = { ...r, rate };
   }
@@ -397,14 +468,17 @@ function csvCell(value) {
 
 // With `global` off, the figures that belong to no habit group are left blank.
 export function metricsCsv(measures, nameOf, label = () => "", { global = true } = {}) {
-  const head = ["period", "from", "to", "habit", "due", "done", "rate", "total", "average", "best_day", "slips", "clean_days", "longest_run", "longest_clean_run", "checkins", "perfect_days", "active_days", "mood", "energy", "tasks_done", "tasks_on_time", "tasks_overdue", "sessions", "per_session"];
+  const head = ["period", "from", "to", "habit", "due", "done", "rate", "total", "average", "best_day", "slips", "clean_days", "longest_run", "longest_clean_run", "checkins", "perfect_days", "active_days", "mood", "energy", "tasks_done", "tasks_on_time", "tasks_overdue", "sessions", "per_session", "clean_unit"];
   const lines = [head];
   for (const m of measures) {
     const at = [label(m), m.from, m.cut];
     const shared = global ? [m.mood, m.energy, m.tasksDone, m.onTime, m.overdue] : ["", "", "", "", ""];
-    lines.push([...at, "", m.due, m.done, m.rate, "", "", "", m.slips, m.clean, m.longest?.count ?? 0, m.longestClean?.count ?? 0, m.checkins, m.perfectDays, m.activeDays, ...shared, "", ""]);
-    // Later columns go at the end, so files read by position keep working.
-    for (const r of m.rows) lines.push([...at, nameOf(r.habit), r.due, r.done, r.rate, r.total, r.average, r.bestDay, r.slips, r.clean, r.longest, r.longestClean, r.daysLogged, "", "", "", "", "", "", "", r.sessions || "", r.perSession]);
+    lines.push([...at, "", m.due, m.done, m.rate, "", "", "", m.slips, m.clean, m.longest?.count ?? 0, m.longestClean?.count ?? 0, m.checkins, m.perfectDays, m.activeDays, ...shared, "", "", ""]);
+    // Later columns go at the end, so files read by position keep working. `clean_unit` says what the clean
+    // columns count: days, or the weeks or months a limit is set by.
+    for (const r of m.rows) {
+      lines.push([...at, nameOf(r.habit), r.due, r.done, r.rate, r.total, r.average, r.bestDay, r.slips, r.clean, r.longest, r.longestClean, r.daysLogged, "", "", "", "", "", "", "", r.sessions || "", r.perSession, r.rule.type === "avoid" ? r.cleanUnit ?? "day" : ""]);
+    }
   }
   return lines.map((cells) => cells.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }

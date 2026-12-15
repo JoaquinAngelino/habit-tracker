@@ -19,7 +19,7 @@ For amounts, weekly and monthly habits, **+** and **−** log more than once a d
 
 Check-off, amount and timer habits can repeat every day, on some days of the week, or every few days counted from the day that was chosen. Any single day can be skipped, and **Habits → Breaks** pauses one habit or all of them between two dates, for a holiday or sick days. Avoid habits keep counting through a break.
 
-A day off does not break the streak or count against the completion rate, and still counts if you log it anyway. For weekly and monthly habits, a week or month that a break touches is off unless its target was met.
+A day off does not break the streak or count against the completion rate, and still counts if you log it anyway. For weekly and monthly habits, a break shrinks the week's or month's target by the share of days it covers, and so do the days before the habit began in its first week or month; a week or month wholly on break is off unless its target was met.
 
 ### Order, groups and times
 
@@ -60,15 +60,15 @@ Everything saves in the browser first and works offline, including opening the a
 - **Account**: sign in with Google or a passkey and your data syncs through the Habit Tracker server (see [Server](#server)).
 - **This device only**: no sync. New visitors start here.
 
-When syncing, the data is compressed and then encrypted in the browser (AES-256-GCM, key from your passphrase through PBKDF2-SHA256 with 600,000 iterations) before it is sent, so the server cannot read it. Use the same passphrase, of at least 8 characters, on every device. A lost passphrase cannot be recovered, and neither can the data. **Settings → Download my data** saves everything as a readable JSON file.
+When syncing, the data is compressed and then encrypted in the browser (AES-256-GCM, key from your passphrase through PBKDF2-SHA256 with 600,000 iterations) before it is sent, so the server cannot read it. Use the same passphrase, of at least 8 characters, on every device. A lost passphrase cannot be recovered, and neither can the data. **Change passphrase** in Settings seals the file again under a new one, which every other device then has to be given. **Settings → Download my data** saves everything as a readable JSON file.
 
-**Settings → Import data** adds a file to what is already there. It takes a file from **Download my data**, or a CSV with a `Date` column and either one column per habit or `habit` and `value` columns. Habits are matched by name and new ones are created. A file named `Checkmarks.csv`, as Loop Habit Tracker exports it, is read by Loop's codes: 2 is done and 3 is skipped. Columns may be separated by commas or semicolons. What is already in the app is never changed by an import: only habits, tasks and days it lacks are added. A check-in log like Habitify's (`Habit`, `Date`) and an export like Streaks' (`title`, `entry_date`, `entry_type`, `quantity`) are read as one row per entry. None of the three has been tried on a real export: the column names come from those apps' help pages and a community converter.
+**Settings → Import data** adds a file to what is already there. It takes a file from **Download my data**, or a CSV with a `Date` column and either one column per habit or `habit` and `value` columns. Habits are matched by name and new ones are created. A file named `Checkmarks.csv`, as Loop Habit Tracker exports it, is read by Loop's codes: 2 is done and 3 is skipped. Columns may be separated by commas, semicolons or tabs, and dates may be `yyyy-mm-dd` or `dd/mm/yyyy`; rows whose date or value cannot be read are skipped and counted in the result. An import can be undone from the message it shows. What is already in the app is never changed by an import: only habits, tasks and days it lacks are added. A check-in log like Habitify's (`Habit`, `Date`) and an export like Streaks' (`title`, `entry_date`, `entry_type`, `quantity`) are read as one row per entry. None of the three has been tried on a real export: the column names come from those apps' help pages and a community converter.
 
 **Settings → Download calendar** saves an `.ics` file with each habit as a repeating event and each open task with a due date, to import into a calendar app. Skipped days and breaks still show as events. It is a snapshot: later changes need a new download.
 
 The copy on the device itself is compressed but not encrypted, in IndexedDB, with unsynced edits in `localStorage`. The site is served from `joaquinangelino.github.io`, which every GitHub Pages site under that account shares, so those sites can read it too.
 
-Changes save 30 seconds after your last edit, when you leave the app, or with **Sync now**. Changes from other devices arrive when the app opens, when you come back to it after 2 minutes or more, or with **Sync now**. A save goes through only if nobody saved in between; otherwise the newer file is fetched and your unsynced edits are replayed on top of it, so edits from two devices merge. When both change the same thing, the last one synced wins: a habit's entry, skip or note for a day, the day's mood, energy or note, or a whole habit, task, goal or break. Editing something another device deleted brings it back.
+Changes save 30 seconds after your last edit, when you leave the app, or with **Sync now**. Changes from other devices arrive when the app opens, when you come back to it after 2 minutes or more, or with **Sync now**. A save goes through only if nobody saved in between; otherwise the newer file is fetched and your unsynced edits are replayed on top of it, so edits from two devices merge. When both change the same thing, the last one synced wins: a habit's entry, skip or note for a day, the day's mood, energy or note, one field of a habit or task (its name, target, due date and so on, so a rename on one device and a new target on another both stay), or a whole goal or break. Two tabs of the app on one device keep each other's unsynced edits. Editing something another device deleted brings it back.
 
 Data that has never synced merges into the first account it syncs with. A different account never receives data that came from another one: signing in with it starts empty, and the previous account's unsynced edits are dropped.
 
@@ -77,10 +77,11 @@ Data that has never synced merges into the first account it syncs with. A differ
 With an account, **Settings** also offers:
 
 - **Add a passkey**: a second way in to the same account. It works only within 10 minutes of signing in, and signs out the account's other devices, so a stolen session cannot quietly keep access. **Remove passkeys** takes them all off again, under the same 10-minute rule; an account with no Google sign-in keeps the passkey it is signed in with. **New account with a passkey** makes an account with no Google sign-in at all.
-- **Create a recovery key**: 24 characters to write down. The passphrase is encrypted with it in the browser and kept on the server, and **Forgot the passphrase?** brings it back. Without a recovery key a lost passphrase is still unrecoverable. A new key replaces the old one, and changing the passphrase needs a new key.
+- **Create a recovery key**: 24 characters to write down. The passphrase is encrypted with it in the browser and kept on the server, and **Forgot the passphrase?** brings it back. Without a recovery key a lost passphrase is still unrecoverable. A new key replaces the old one, and changing the passphrase needs a new key. Making one, like deleting the account, works only within 10 minutes of signing in.
+- **Earlier copies**: the server keeps up to 10 encrypted copies of the file from before recent saves. Restoring one replaces the data with it, as an edit that syncs and can be undone.
 - **Share progress with a link**: the streaks, 30-day rate and last 12 weeks of the habits you tick, on a page anyone with the link can open. The habits chosen and the name shown sync with your data. It is encrypted with a key that sits after the `#` of the link, which browsers do not send to servers. The page can follow several links at once, under each person's name, so a coach or a group sees everyone's progress together; the list is kept in that browser.
 - **Publish a calendar link**: an address calendar apps subscribe to, kept up to date after each sync. It is the one thing stored **unencrypted**: the server and anyone with the link can read the names and times of habits and dated tasks.
-- **Remind me at the times of habits and tasks**: a notification at the times set on habits, on the weekdays each is due, and on tasks the day they are due, on this device. It names what is still open, leaving out what is done, skipped or on a break. **Evening check at** adds one more at a chosen time with what is still open that day, streaks about to break first. The server gets the times, the weekdays and the browser's push address, and sends a push with no text: the app writes out the next 14 days of reminders on the device, and the notification falls back to a plain one if the app is not opened for longer. Shown only once the server has push keys (see [Server](#server)).
+- **Remind me at the times of habits and tasks**: a notification at the times set on habits, on the weekdays each is due, and on tasks the day they are due, on this device. It names what is still open, leaving out what is done, skipped or on a break. **Evening check at** adds one more at a chosen time with what is still open that day, streaks about to break first. The server gets the times, the weekdays, the device's time zone and the browser's push address, and sends a push with no text: the app writes out the next 14 days of reminders on the device, and the notification falls back to a plain one if the app is not opened for longer. Shown only once the server has push keys (see [Server](#server)).
 
 Links and reminders are refreshed after a sync, when what they show changed. What is published is read from the server, so every device shows the same switches, and a link turned off on one device stays off. Signing out stops this device's reminders and leaves links published.
 
@@ -109,11 +110,12 @@ With **Remember** on, the passphrase, sign-in and email stay in `localStorage`; 
 | `DELETE /link/feed`, `DELETE /link/share` | Takes it down |
 | `GET /feed/<token>.ics`, `GET /share/<token>` | Returns it to anyone |
 | `PUT /recovery`, `GET /recovery` | Saves and returns the passphrase as encrypted by a recovery key |
-| `PUT /reminders` | Sets the minutes of the UTC day at which a push address is sent to, each every day or on chosen UTC weekdays; none removes it |
+| `PUT /reminders` | Sets the minutes of the day at which a push address is sent to, each every day or on chosen weekdays, in the time zone sent with them (UTC without one); none removes it |
+| `GET /vault/history`, `GET /vault/history/<version>` | Lists the copies kept from before later saves (the newest 3 and the last of each earlier day, 10 at most), and returns one |
 
 Versions are random, so a vault recreated after a deletion never matches one a device still holds, and they travel in headers so the URL, and with it the browser's cached CORS preflight, stays the same.
 
-A cron trigger runs every minute and sends a push with no body to the addresses due. Passkeys are registered without attestation, so the server takes the public key as the browser reports it; sign-in requires user verification. The passkey routes are limited per address (an IPv6 /64 counts as one), new passkey accounts to 50 an hour in all, and an account can have reminders on five devices. Push addresses are accepted only on the browsers' own push services.
+A cron trigger runs every minute and sends a push with no body to the addresses due, covering up to 10 minutes a missed run skipped and at most `MAX_REMINDED` pushes a run (40 by default, which fits the free plan; raise it in `wrangler.toml` on a paid one). The addresses a full run leaves out go first in the next ones, for up to 30 minutes. An address that keeps failing, or that no device has refreshed in 60 days, is dropped. Sessions end a year after they began at the latest. A new passkey account costs the browser a short proof of work, and one that never saves anything is removed after 7 days. Sign-in, saves and links are rate limited. Passkeys are registered without attestation, so the server takes the public key as the browser reports it; sign-in requires user verification. The passkey routes are limited per address (an IPv6 /64 counts as one), new passkey accounts to 50 an hour in all, and an account can have reminders on five devices. Push addresses are accepted only on the browsers' own push services.
 
 Reminders need a VAPID key pair: `npx web-push generate-vapid-keys`, then put the public key in `VAPID_PUBLIC_KEY` in both `wrangler.toml` and `src/server.js`, and run `npx wrangler secret put VAPID_PRIVATE_KEY`.
 
@@ -126,7 +128,17 @@ npx wrangler d1 migrations apply habit-tracker --remote
 npx wrangler deploy                                     # after setting GOOGLE_CLIENT_ID in wrangler.toml
 ```
 
-Run it locally with `npx wrangler d1 migrations apply habit-tracker --local` and `npx wrangler dev`. The app calls the URL in `API` in `src/server.js`, and the worker answers only the origins in `ALLOWED_ORIGINS` in `wrangler.toml`.
+Run it locally with `npx wrangler d1 migrations apply habit-tracker --local` and `npx wrangler dev --env dev`, the environment that allows `localhost`. Apply new migrations and deploy the worker before the app that needs them. The app calls the URL in `API` in `src/server.js`, and the worker answers only the origins in `ALLOWED_ORIGINS` in `wrangler.toml`.
+
+## Its own domain
+
+While the app is served from `joaquinangelino.github.io`, every other GitHub Pages site under that account shares its origin and can read what the browser keeps for it: the device copy, and with **Remember** on the passphrase and sign-in. Only an origin of its own closes that. The app refuses to run inside another page's frame in the meantime. To move it:
+
+1. Point a domain at GitHub Pages: add a `CNAME` file with the domain at the repository root, set the DNS record GitHub asks for, and turn on **Enforce HTTPS** in the repository's Pages settings.
+2. In `worker/wrangler.toml`, set `ALLOWED_ORIGINS` to the new origin (keep the old one beside it, comma-separated, until every device has moved) and deploy the worker.
+3. In the Google Cloud console, add the new origin to the OAuth client's authorized JavaScript origins.
+4. Passkeys are bound to the domain they were made on, so each account adds a new one at the new address after signing in there.
+5. Data does not follow the address. An account brings it back by signing in; a device used with **This device only** moves it with **Download my data** at the old address and **Import data** at the new one.
 
 ## Develop
 
@@ -139,4 +151,4 @@ npm test    # node --test, on Node 22.13 or newer
 
 ## Versions
 
-The version shows at the bottom of the app. It lives in `package.json` and `src/version.js`, which a test keeps equal; each release raises both, adds its entry to `CHANGELOG.md` and is tagged `vX.Y.Z`.
+The version shows at the bottom of the app. It lives in `package.json`, `src/version.js` and `sw.js`, which tests keep equal; the one in `sw.js` names the cache of the app's files, so raising it is what brings a release to devices that already have the app, which then offer to reload. Each release raises all three, adds its entry to `CHANGELOG.md` and is tagged `vX.Y.Z`.

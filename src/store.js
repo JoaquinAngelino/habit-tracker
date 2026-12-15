@@ -1,5 +1,5 @@
-import { emptyData, normalize, replay, queue, applyOp, merge, hasData } from "./lib.js";
-import { deriveKey, seal, unseal, readEnvelope, newSalt, packJson, unpackJson, toB64, fromB64, ITERATIONS } from "./crypto.js";
+import { emptyData, normalize, replay, queue, applyOp, asPatch, compact, merge, hasData } from "./lib.js";
+import { deriveKey, seal, unseal, readEnvelope, newSalt, packJson, unpackJson, toB64, fromB64, ITERATIONS, SEALED_FORMAT } from "./crypto.js";
 import * as idb from "./idb.js";
 import { readFile, writeFile } from "./server.js";
 import { local, read, write } from "./storage.js";
@@ -11,19 +11,28 @@ const LOCAL_COPY_KEY = "ht.cache.v1";
 const PENDING_KEY = "ht.pending.v1";
 // Touched on every save to IndexedDB, which other tabs cannot observe, so they know to reload.
 const CHANGED_KEY = "ht.changed";
+// Set once IndexedDB has held the copy, so a visit where it cannot be opened knows there is one it cannot see.
+const HELD_KEY = "ht.idb";
 // Batch edits: each save is a server request.
 const SAVE_DELAY = 30_000;
 // Phones hide and show the app often; checking on every return would burn server requests.
 const REFRESH_AFTER = 120_000;
-// Edits made with sync off, after syncing, wait to be replayed onto that target; past this many they fold into the copy.
+// Edits made with sync off, after syncing, wait to be replayed onto that target; past this many, those a later
+// one overwrites are dropped.
 const MAX_DETACHED_EDITS = 2_000;
+// The server refuses a larger file.
+const MAX_BYTES = 1_000_000;
+const RETRY_FIRST = 30_000;
+const RETRY_MAX = 900_000;
 const MIN_PASSPHRASE = 8;
 // Copies saved before targets were recorded came from somewhere unknown, so they are never merged into a target.
 const UNKNOWN_TARGET = "unknown";
 
 // `target` is where `base`, `version` and `bytes` came from; null means data that never synced.
 // `owner` is the account the data belongs to; it survives switching to no sync.
-const emptyCopy = () => ({ target: null, owner: null, merging: false, version: null, bytes: null, base: emptyData() });
+// `partial` marks a copy begun while the one in IndexedDB could not be read: it holds only what came after.
+// `seen` is the highest revision the synced file has had, so an older file handed back is noticed.
+const emptyCopy = () => ({ target: null, owner: null, merging: false, partial: false, seen: 0, version: null, bytes: null, base: emptyData() });
 
 function parse(text) {
   try {
@@ -53,21 +62,42 @@ function fromSaved(saved, bytes, base) {
     target: saved.target ?? (version ? UNKNOWN_TARGET : null),
     owner: saved.owner ?? (saved.target?.startsWith("account:") ? saved.target : null),
     merging: Boolean(saved.merging),
+    partial: Boolean(saved.partial),
+    seen: Number.isFinite(saved.seen) ? saved.seen : 0,
     version,
     bytes,
     base: normalize(base),
   };
 }
 
-// Throws when IndexedDB holds a copy it cannot read.
-async function loadCopy() {
+// Throws when IndexedDB holds a copy it cannot read and there is no other.
+async function loadCopy(usable) {
   const saved = parse(read(local, LOCAL_COPY_KEY));
   // Written only when IndexedDB failed, so it is newer than anything there.
-  if (saved?.format === 2) return { ...fromSaved(saved, saved.bytes && fromB64(saved.bytes), saved.base), migrate: true };
-  const stored = await idb.get(COPY_KEY);
-  if (stored) return fromSaved(stored, stored.bytes ?? stored.envelope ?? null, await unpackJson(stored.base));
+  const fallback = saved?.format === 2 ? fromSaved(saved, saved.bytes && fromB64(saved.bytes), saved.base) : null;
+  if (fallback && !fallback.partial) return { ...fallback, migrate: true };
+  let stored;
+  try {
+    stored = await idb.get(COPY_KEY);
+  } catch (err) {
+    if (!fallback) throw err;
+    return fallback;
+  }
+  const main = stored && fromSaved(stored, stored.bytes ?? stored.envelope ?? null, await unpackJson(stored.base));
+  if (fallback) {
+    // What a visit without IndexedDB added goes on top of the copy that visit could not see.
+    if (main) return { ...main, base: merge(main.base, fallback.base), migrate: true };
+    return usable ? { ...fallback, partial: false, migrate: true } : fallback;
+  }
+  if (main) return main;
   if (saved) return { ...fromSaved(saved, saved.envelope ? new TextEncoder().encode(saved.envelope) : null, saved.base), migrate: true };
   return null;
+}
+
+const keyOf = (op) => JSON.stringify(op);
+function without(ops, gone) {
+  const keys = new Set(gone.map(keyOf));
+  return ops.filter((op) => !keys.has(keyOf(op)));
 }
 
 // The local copy is the last synced file plus the edits not yet pushed. Every sync replays those edits on
@@ -90,6 +120,9 @@ export function createStore({ config, onChange, onStatus }) {
   let stale = false;
 
   let edits = 0;
+  let retryIn = RETRY_FIRST;
+  // The list as this tab last read or wrote it; false once a write failed, when memory is all there is.
+  let written = read(local, PENDING_KEY);
 
   // `same` when only this device's own edits were replayed, so each habit's stats still hold.
   function setView(next, { same = false } = {}) {
@@ -100,7 +133,29 @@ export function createStore({ config, onChange, onStatus }) {
     touched.clear();
   }
 
-  const savePending = () => write(local, PENDING_KEY, JSON.stringify(cache.pending));
+  function savePending() {
+    const text = JSON.stringify(cache.pending);
+    const ok = write(local, PENDING_KEY, text);
+    written = ok ? text : false;
+    return ok;
+  }
+
+  function readPending() {
+    cache.pending = loadPending();
+    written = read(local, PENDING_KEY);
+  }
+
+  // Another tab may have written the list before this one heard of it; its edits must not be written over.
+  function catchUp() {
+    if (local && written !== false && read(local, PENDING_KEY) !== written) readPending();
+  }
+
+  // Takes the edits now saved elsewhere off the list, keeping any made since, in this tab or another.
+  function dropPending(gone) {
+    catchUp();
+    cache.pending = without(cache.pending, gone);
+    savePending();
+  }
 
   // Saves run one at a time, in order. Resolves true once the copy is stored where a reload finds it.
   function saveCopy(copy = cache) {
@@ -108,6 +163,7 @@ export function createStore({ config, onChange, onStatus }) {
     saving = saving
       .then(async () => {
         if (useIdb && (await idb.set(COPY_KEY, { ...fields, base: await packJson(fields.base) }))) {
+          write(local, HELD_KEY, "1");
           write(local, LOCAL_COPY_KEY, null);
           write(local, CHANGED_KEY, String(Math.random()));
           return true;
@@ -126,14 +182,17 @@ export function createStore({ config, onChange, onStatus }) {
     stale = false;
     useIdb = await idb.usable();
     let copy = null;
+    let unread = !useIdb && read(local, HELD_KEY) === "1";
     try {
-      copy = await loadCopy();
+      copy = await loadCopy(useIdb);
     } catch {
-      // Never overwrite a copy that could not be read; this visit saves to localStorage instead.
-      useIdb = false;
+      unread = true;
     }
+    // Never overwrite a copy that could not be read; this visit saves to localStorage instead.
+    if (unread || copy?.partial) useIdb = false;
     const { migrate, ...fields } = copy ?? {};
-    cache = { ...emptyCopy(), ...fields, pending: rereadPending ? loadPending() : cache.pending };
+    if (rereadPending) readPending();
+    cache = { ...emptyCopy(), partial: unread, ...fields, pending: cache.pending };
     setView(replay(cache.base, cache.pending));
     if (migrate && (await saveCopy())) savePending();
   }
@@ -153,7 +212,7 @@ export function createStore({ config, onChange, onStatus }) {
     if (![PENDING_KEY, CHANGED_KEY, LOCAL_COPY_KEY, null].includes(e.key)) return;
     stale = true;
     // Read at once: the next edit here writes this list back, and must not drop the other tab's.
-    if (e.key === PENDING_KEY || e.key === null) cache.pending = loadPending();
+    if (e.key === PENDING_KEY || e.key === null) readPending();
     if (globalThis.document?.visibilityState === "visible") reload();
   });
 
@@ -197,18 +256,27 @@ export function createStore({ config, onChange, onStatus }) {
     return running;
   }
 
-  // With nowhere to sync, edits fold into the device copy so their list stays short.
+  // With nowhere to sync, edits fold into the device copy so their list stays short. Those waiting for a
+  // target stay a list, since folded in they would bring back what that target deleted meanwhile.
   async function idle(cfg) {
     const start = resets;
-    const detach = cache.target === null || (cfg.mode === "none" && cache.pending.length > MAX_DETACHED_EDITS);
-    if (detach && cache.pending.length && !stale) {
-      const folded = new Set(cache.pending);
-      const copy = { ...cache, target: null, version: null, bytes: null, merging: false, base: replay(cache.base, cache.pending) };
+    if (cache.target === null && cache.pending.length && !stale) {
+      const folded = cache.pending;
+      const copy = { ...cache, base: replay(cache.base, folded) };
       if ((await saveCopy(copy)) && start === resets) {
-        cache = { ...copy, pending: cache.pending.filter((op) => !folded.has(op)) };
+        cache = { ...copy, pending: cache.pending };
+        dropPending(folded);
+      }
+    } else if (cache.pending.length > MAX_DETACHED_EDITS && !stale) {
+      catchUp();
+      const short = compact(cache.pending);
+      if (short.length < cache.pending.length) {
+        cache.pending = short;
         savePending();
       }
     }
+    // The copy this visit could not read is still there, and this one is not all of it.
+    if (cache.partial) return report("error", { code: "errRead" });
     report(cfg.mode === "none" || cache.pending.length || hasData(cache.base) ? "local" : "off");
   }
 
@@ -226,6 +294,7 @@ export function createStore({ config, onChange, onStatus }) {
       target: cfg.target,
       owner: cfg.target,
       merging: cache.target === null && hasData(cache.base),
+      seen: 0,
       version: null,
       bytes: null,
     });
@@ -251,15 +320,22 @@ export function createStore({ config, onChange, onStatus }) {
         const iterations = envelope?.iterations ?? ITERATIONS;
         const key = await keyFor(cfg, salt, iterations);
         const remoteData = envelope && normalize(await unseal(envelope, key));
-        const base = !remoteData ? cache.base : cache.merging ? merge(remoteData, cache.base) : remoteData;
+        const rev = remoteData?.rev ?? 0;
+        // A file older than one already seen was put back by the server: what this device holds goes on top of
+        // it, so nothing saved since is lost.
+        const rolledBack = Boolean(remoteData) && rev < cache.seen;
+        const base = !remoteData ? cache.base : cache.merging || rolledBack ? merge(remoteData, cache.base) : remoteData;
         const sent = cache.pending;
-        const next = replay(base, sent);
+        let next = replay(base, sent);
         let version = remote?.version ?? null;
         let bytes = remote?.bytes ?? null;
-        if (sent.length || (cache.merging && remoteData) || (!remote && hasData(next))) {
+        if (sent.length || ((cache.merging || rolledBack) && remoteData) || (!remote && hasData(next))) {
           // The first save fixes the passphrase for good, so a weak one is refused before it happens.
           if (!remote && cfg.passphrase.length < MIN_PASSPHRASE) throw Object.assign(new Error("Passphrase too short"), { code: "errWeakPassphrase" });
-          bytes = await seal(next, key, salt, iterations);
+          next = { ...next, rev: Math.max(rev, cache.seen) + 1 };
+          // A file keeps its format, since a device still on an older version of the app has to open it.
+          bytes = await seal(next, key, salt, iterations, envelope && envelope.v !== SEALED_FORMAT ? 3 : SEALED_FORMAT);
+          if (bytes.length > MAX_BYTES) throw Object.assign(new Error("Data file too large"), { code: "errTooLarge" });
           if (start !== resets) return;
           try {
             version = await writeFile(cfg, bytes, version);
@@ -276,27 +352,34 @@ export function createStore({ config, onChange, onStatus }) {
           resyncQueued = true;
           return;
         }
-        const pushed = new Set(sent);
-        const unsent = () => cache.pending.filter((op) => !pushed.has(op));
-        Object.assign(cache, { base: next, version, bytes, merging: false });
-        setView(replay(next, unsent()), { same: ownCopy });
+        // What came from the server is whole, whatever this device could not read before.
+        Object.assign(cache, { base: next, version, bytes, merging: false, partial: cache.partial && !remoteData, seen: Math.max(cache.seen, next.rev ?? 0) });
+        setView(replay(next, without(cache.pending, sent)), { same: ownCopy });
         // Pushed edits leave the list only once the copy holding them is saved.
-        if ((await saveCopy()) && start === resets) {
-          cache.pending = unsent();
-          savePending();
-        }
+        if ((await saveCopy()) && start === resets) dropPending(sent);
         onChange();
+        retryIn = RETRY_FIRST;
         return synced();
       }
     } catch (err) {
-      if (start === resets) report("error", err);
+      if (start !== resets) return;
+      report("error", err);
+      // Only what may pass by itself is tried again: no connection, or the server failing.
+      if (err instanceof TypeError || err.code === "errServer") {
+        clearTimeout(timer);
+        timer = setTimeout(sync, retryIn);
+        retryIn = Math.min(RETRY_MAX, retryIn * 2);
+      }
     }
   }
+  globalThis.addEventListener?.("online", () => {
+    if (state === "error" || cache.pending.length) sync();
+  });
 
   function touch(op) {
     // Breaks, imports and erasing can change any habit's stats.
     if (op.t === "break" || op.t === "delBreak" || op.t === "import" || op.t === "erase") generation++;
-    const id = op.t === "log" || op.t === "skip" || op.t === "session" || op.t === "delHabit" ? op.id : op.habit?.id;
+    const id = op.t === "log" || op.t === "skip" || op.t === "session" || op.t === "delHabit" ? op.id : op.t === "habit" ? op.habit?.id ?? op.id : null;
     if (id) touched.set(id, (touched.get(id) ?? 0) + 1);
   }
 
@@ -307,7 +390,9 @@ export function createStore({ config, onChange, onStatus }) {
     // Changes whenever anything that habit's stats read may have changed.
     revision: (habitId) => `${generation}:${touched.get(habitId) ?? 0}`,
     // `quiet` skips the re-render, for fields still being typed in.
-    commit(op, { quiet = false } = {}) {
+    commit(edit, { quiet = false } = {}) {
+      const op = asPatch(view, edit);
+      catchUp();
       cache.pending = queue(cache.pending, op);
       view = applyOp(view, op);
       edits++;
@@ -328,6 +413,8 @@ export function createStore({ config, onChange, onStatus }) {
     // Resolves once every queued save has finished.
     saved: () => saving,
     hasPending: () => cache.pending.length > 0,
+    // Whether the account has a data file yet: none is written until there is something to save.
+    hasFile: () => Boolean(cache.bytes),
     // The same account under a new name: what the device holds stays.
     async rename(from, to) {
       await loading;
@@ -347,6 +434,26 @@ export function createStore({ config, onChange, onStatus }) {
         return false;
       }
     },
+    // What a file the server kept holds, opened with the passphrase.
+    async read(bytes) {
+      const envelope = readEnvelope(bytes);
+      return normalize(await unseal(envelope, await keyFor(config(), envelope.salt, envelope.iterations)));
+    },
+    // Seals the data file again under `passphrase`. Every other device has to be given it afterwards.
+    async rekey(passphrase) {
+      await sync();
+      if (state !== "synced" || !cache.bytes) throw Object.assign(new Error("Not synced"), { code: "errNotSynced" });
+      if (passphrase.length < MIN_PASSPHRASE) throw Object.assign(new Error("Passphrase too short"), { code: "errWeakPassphrase" });
+      if (!(await this.opens())) throw Object.assign(new Error("Wrong passphrase"), { code: "errPassphrase" });
+      const salt = newSalt();
+      const base = { ...cache.base, rev: Math.max(cache.base.rev ?? 0, cache.seen) + 1 };
+      const bytes = await seal(base, await deriveKey(passphrase, salt, ITERATIONS), salt, ITERATIONS);
+      const version = await writeFile(config(), bytes, cache.version);
+      Object.assign(cache, { base, bytes, version, seen: base.rev });
+      cachedKey = null;
+      keyId = "";
+      await saveCopy();
+    },
     // Drops everything this device holds; a sync still in flight is discarded when it returns.
     reset() {
       clearTimeout(timer);
@@ -358,6 +465,8 @@ export function createStore({ config, onChange, onStatus }) {
       cachedKey = null;
       keyId = "";
       write(local, PENDING_KEY, null);
+      written = null;
+      write(local, HELD_KEY, null);
       saving = saving
         .then(async () => {
           await idb.remove(COPY_KEY);

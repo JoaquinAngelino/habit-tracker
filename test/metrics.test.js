@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyData, streak, rate, isOff, level, goalProgress, habitAt, withRules, rulesSince, changesRules, asksRuleChoice, lastDay, recentLevels, restoreOps, archiveOps, loggedBefore } from "../src/lib.js";
-import { correlations, weekdayPattern } from "../src/insights.js";
+import { correlations, moodLinks, tagEffects, patterns, patternSeries, dueDays, records, weekdayPattern } from "../src/insights.js";
 import { toIcs } from "../src/ics.js";
-import { habitFacts, measure, rangeFor, comparisonRanges, compare, averageMeasure, bestRange, trendRanges, yearEarlier, habitExtremes, distribution, metricsCsv, periodAround, comparesFor, amountTotals } from "../src/metrics.js";
+import { habitFacts, measure, rangeFor, comparisonRanges, compare, averageMeasure, bestRange, trendRanges, yearEarlier, habitExtremes, distribution, metricsCsv, periodAround, comparesFor, amountTotals, rateIn, pastRanges, rangesWithData, kpiValue, shownRate, logIndex } from "../src/metrics.js";
 
 const TODAY = "2026-11-24"; // a Tuesday
 const daily = { id: "h", name: "Read", type: "check", target: 1, unit: "", start: "2026-11-01" };
@@ -82,14 +82,14 @@ test("every-N days keep their old anchor before the change", () => {
   assert.deepEqual(["2026-11-03", "2026-11-04", "2026-11-26", "2026-11-27"].map((d) => isOff(data, every3, d)), [false, true, true, false]);
 });
 
-test("a type change keeps past check-ins done, and a streak starts again at the change", () => {
+test("a type change keeps past check-ins done, a streak starts again at the change, and the avoid day still open waits", () => {
   const data = dataWith(daily, logOf("h", days("2026-11-01", "2026-11-23")));
   const avoid = withRules(daily, { type: "avoid" }, TODAY, "today");
   assert.equal(habitAt(avoid, "2026-11-10").type, "check");
   assert.equal(rate(data, avoid, "2026-11-23", 7), 1);
   assert.deepEqual(streak(data, avoid, TODAY), { current: 1, best: 23, unit: "day" });
   const m = measureOf(data, [avoid], "2026-11-01", TODAY);
-  assert.deepEqual([m.rows[0].due, m.rows[0].done, m.rows[0].slips, m.checkins, m.rows[0].rule.type], [24, 24, 0, 23, "avoid"]);
+  assert.deepEqual([m.rows[0].due, m.rows[0].done, m.rows[0].slips, m.checkins, m.rows[0].rule.type], [23, 23, 0, 23, "avoid"]);
   assert.deepEqual(measureOf(data, [avoid], "2026-11-01", "2026-11-23").rows[0].rule.type, "check");
 });
 
@@ -169,11 +169,17 @@ test("the calendar starts a changed habit on its current schedule", () => {
   assert.match(toIcs(dataWith(habit), new Date(Date.UTC(2026, 2, 11))), /DTSTART;VALUE=DATE:20260106\r\n[^]*?INTERVAL=3/);
 });
 
-test("correlations leave out days from an era they cannot read", () => {
+test("patterns read a habit as it is at the range's end, leaving out days from an era that reads the other way", () => {
   const a = withRules({ ...daily, id: "a", type: "avoid" }, { type: "check" }, "2026-11-20", "today");
   const b = { ...daily, id: "b" };
   const data = dataWith([a, b], logOf("b", days("2026-11-01", "2026-11-19")));
+  const [first] = patternSeries(data, [a, b], TODAY);
+  assert.deepEqual([first.avoid, [...first.days.keys()]], [false, ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23"]]);
+  const before = patternSeries(data, [a, b], TODAY, { to: "2026-11-19" })[0];
+  assert.deepEqual([before.avoid, before.days.size], [true, 19]);
   assert.deepEqual(correlations(data, [a, b], TODAY, { minDays: 3 }), []);
+  const weekly = { ...daily, id: "w", type: "weekly", target: 2 };
+  assert.deepEqual(patternSeries(data, [weekly], TODAY), []);
 });
 
 test("an archived habit counts until the day it was archived, or a later last entry", () => {
@@ -269,12 +275,30 @@ test("an every-N habit's longest run in a year counts the days it was scheduled"
   assert.equal(measureOf(data, [habit], "2026-01-01", "2026-01-08", "2026-01-08").longest.count, 4);
 });
 
-test("an avoid habit counts slips, clean days and its longest clean run, and stays out of the longest streak", () => {
+test("an avoid habit counts slips, clean days and its longest clean run up to yesterday, and stays out of the longest streak", () => {
   const avoid = { ...daily, type: "avoid" };
   const data = dataWith(avoid, { "2026-11-10": { h: 1 } });
   const m = measureOf(data, [avoid], "2026-11-01", TODAY);
-  assert.deepEqual([m.slips, m.rows[0].clean, m.longest, m.checkins], [1, 23, null, 0]);
-  assert.deepEqual(m.longestClean, { habit: avoid, count: 14 });
+  assert.deepEqual([m.slips, m.rows[0].clean, m.rows[0].cleanUnit, m.longest, m.checkins], [1, 22, "day", null, 0]);
+  assert.deepEqual(m.longestClean, { habit: avoid, count: 13 });
+});
+
+test("an avoid habit's open day waits until it ends, while a slip logged today counts at once", () => {
+  const avoid = { ...daily, id: "a", type: "avoid", start: "2026-11-20" };
+  const data = dataWith([daily, avoid], logOf("h", days("2026-11-20", TODAY)));
+  const open = measureOf(data, [daily, avoid], "2026-11-20", TODAY);
+  assert.deepEqual([open.rows[1].due, open.rows[1].clean, open.pending, open.perfectDays, open.rate], [4, 4, 0, 5, 1]);
+  data.log[TODAY].a = 1;
+  const slipped = measureOf(data, [daily, avoid], "2026-11-20", TODAY);
+  assert.deepEqual([slipped.rows[1].due, slipped.rows[1].clean, slipped.slips, slipped.perfectDays], [5, 4, 1, 4]);
+  const tomorrow = measureOf(dataWith([daily, avoid], logOf("h", days("2026-11-20", TODAY))), [daily, avoid], "2026-11-20", TODAY, "2026-11-25");
+  assert.deepEqual([tomorrow.rows[1].due, tomorrow.rows[1].clean], [5, 5]);
+  const weekly = { ...avoid, limit: 3, per: "week", start: "2026-11-09" };
+  const week = dataWith(weekly, { [TODAY]: { a: 2 } });
+  assert.deepEqual([measureOf(week, [weekly], "2026-11-09", TODAY).due, rate(week, weekly, TODAY, 30)], [2, 1]);
+  week.log[TODAY].a = 4;
+  const over = measureOf(week, [weekly], "2026-11-09", TODAY);
+  assert.deepEqual([over.due, over.done, over.slips], [3, 2, 1]);
 });
 
 test("an amount's average leaves out today's unfinished amount, and a day off logged anyway counts", () => {
@@ -369,7 +393,7 @@ test("an avoid habit skips the days it was archived, but not other breaks", () =
   assert.equal(isOff(data, avoid, "2026-11-10"), true);
   assert.equal(isOff(data, avoid, "2026-11-02"), false);
   assert.deepEqual(streak(data, avoid, TODAY), { current: 8, best: 8, unit: "day" });
-  assert.equal(measureOf(data, [avoid], "2026-11-01", TODAY).rows[0].due, 8);
+  assert.equal(measureOf(data, [avoid], "2026-11-01", TODAY).rows[0].due, 7);
 });
 
 test("a clean run starts again where an avoid habit's type changed", () => {
@@ -377,7 +401,7 @@ test("a clean run starts again where an avoid habit's type changed", () => {
   const back = withRules(avoid, { type: "avoid" }, "2026-11-16", "today");
   const data = dataWith(back, logOf("h", days("2026-11-11", "2026-11-15")));
   const row = measureOf(data, [back], "2026-11-01", TODAY).rows[0];
-  assert.deepEqual([row.longestClean, row.longest, row.clean], [10, 5, 19]);
+  assert.deepEqual([row.longestClean, row.longest, row.clean], [10, 5, 18]);
 });
 
 test("a slip on an avoid habit's archived day is a slip, not a check-in", () => {
@@ -464,14 +488,18 @@ test("an avoid habit with a daily limit slips only on days over it", () => {
   assert.equal(measureOf(data, [tv], "2026-11-20", TODAY).rows[0].slips, 1);
 });
 
-test("an avoid habit with a weekly limit slips the week from the day it went over", () => {
+test("an avoid habit with a weekly limit slips the week from the day it went over, and counts clean weeks and amounts", () => {
   const tv = { ...daily, type: "avoid", limit: 7, per: "week", unit: "h", start: "2026-11-02" };
   const data = dataWith(tv, logOf("h", { "2026-11-10": 4, "2026-11-12": 3, "2026-11-17": 5, "2026-11-19": 3, "2026-11-23": 2 }));
   assert.deepEqual(streak(data, tv, TODAY), { current: 1, best: 2, unit: "week" });
   assert.deepEqual(["2026-11-17", "2026-11-19", "2026-11-20", "2026-11-23"].map((d) => level(data, tv, d, TODAY)), [3, -1, -1, 3]);
-  assert.deepEqual(weekdayPattern(data, tv, "2026-11-22", 7), [1, 1, 1, 0, 0, 0, null]);
-  const row = measureOf(data, [tv], "2026-11-02", TODAY).rows[0];
-  assert.deepEqual([row.due, row.done, row.slips, row.total], [4, 3, 1, 0]);
+  assert.deepEqual(weekdayPattern(data, tv, "2026-11-22", 7), [1, 1, 1, 0, 0, 0, 0]);
+  const m = measureOf(data, [tv], "2026-11-02", TODAY);
+  const row = m.rows[0];
+  assert.deepEqual([row.due, row.done, row.slips, row.cleanUnit, row.clean, row.longestClean], [3, 2, 1, "week", 2, 2]);
+  assert.deepEqual([row.total, row.bestDay, row.average, row.daysLogged], [17, 5, 17 / 22, 0]);
+  assert.deepEqual([m.clean, m.longestClean, m.checkins, m.activeDays], [0, null, 0, 0]);
+  assert.match(metricsCsv([m], (h) => h.name).split("\r\n")[2], /,17,[\d.]+,5,1,2,0,2,0,.*,week$/);
   assert.equal(streak(data, { ...tv, limit: 0 }, TODAY).unit, "day");
 });
 
@@ -482,4 +510,168 @@ test("a limit set from today leaves earlier slips as they were", () => {
   assert.ok(changesRules(tv, { limit: 2 }));
   assert.equal(habitAt(limited, "2026-11-10").limit, 0);
   assert.deepEqual([level(data, limited, "2026-11-10", TODAY), level(data, limited, TODAY, TODAY)], [-1, 3]);
+});
+
+test("an avoid habit with a daily limit totals what was logged, averaged over its counted days", () => {
+  const tv = { ...daily, type: "avoid", limit: 2, unit: "h", start: "2026-11-20" };
+  const data = dataWith(tv, logOf("h", { "2026-11-20": 1, "2026-11-22": 3, [TODAY]: 1 }));
+  const row = measureOf(data, [tv], "2026-11-20", TODAY).rows[0];
+  assert.deepEqual([row.total, row.bestDay, row.dailyDue, row.average, row.clean, row.daysLogged], [5, 3, 4, 1, 3, 0]);
+  const free = { ...tv, limit: 0 };
+  assert.deepEqual([measureOf(data, [free], "2026-11-20", TODAY).rows[0].total, measureOf(data, [free], "2026-11-20", TODAY).rows[0].average], [0, null]);
+});
+
+test("a clean run of weeks starts again after a slipped week", () => {
+  const tv = { ...daily, type: "avoid", limit: 5, per: "week", start: "2026-10-05" };
+  const data = dataWith(tv, { "2026-10-28": { h: 9 } });
+  const row = measureOf(data, [tv], "2026-10-05", TODAY).rows[0];
+  assert.deepEqual([row.due, row.clean, row.longestClean, row.slips], [7, 6, 3, 1]);
+});
+
+test("facts built from a shared log index match those built alone", () => {
+  const weekly = { ...daily, id: "w", type: "weekly", target: 2, track: "time" };
+  const data = dataWith([daily, weekly], { "2026-11-10": { h: 1, w: 1 }, "2026-11-11": { w: 1 } });
+  data.sessions = { "2026-11-10": { w: [30] }, "2026-11-11": { w: [20, 10] } };
+  const index = logIndex(data);
+  for (const h of [daily, weekly]) assert.deepEqual(habitFacts(data, h, TODAY, index), habitFacts(data, h, TODAY));
+  assert.deepEqual(habitFacts(data, { ...daily, id: "none" }, TODAY, index).values.some(Boolean), false);
+});
+
+test("a rate short of all never shows as 100%, and one above none never as 0%", () => {
+  assert.deepEqual([199 / 200, 1 / 250, 0, 1, 0.5, null].map(shownRate), [0.99, 0.01, 0, 1, 0.5, null]);
+  assert.deepEqual([199 / 200, 1 / 250, 0.994, 0.005].map((r) => Math.round(shownRate(r) * 100)), [99, 1, 99, 1]);
+});
+
+test("a range's rate, the past periods, the ranges with data and a KPI's value", () => {
+  const late = { ...daily, start: "2026-11-11" };
+  const data = dataWith(late, logOf("h", days("2026-11-11", "2026-11-17")));
+  const facts = buildFacts(data, [late], TODAY);
+  assert.equal(rateIn(facts, { from: "2026-11-09", cut: "2026-11-22" }), 7 / 12);
+  assert.equal(rateIn(facts, { from: "2026-11-01", cut: "2026-11-10" }), null);
+  assert.deepEqual(pastRanges("week", facts, TODAY), [{ from: "2026-11-09", to: "2026-11-15", cut: "2026-11-15" }, { from: "2026-11-16", to: "2026-11-22", cut: "2026-11-22" }]);
+  assert.deepEqual(pastRanges("month", facts, TODAY), []);
+  assert.deepEqual(pastRanges("week", [], TODAY), []);
+  const ranges = [{ from: "2026-11-02", cut: "2026-11-08" }, { from: "2026-11-09", cut: "2026-11-15" }, { from: "2026-12-01", cut: "2026-12-07" }];
+  assert.deepEqual(rangesWithData(facts, ranges).map((r) => r.from), ["2026-11-09"]);
+  assert.deepEqual(rangesWithData(facts, ranges, { keepLast: true }).map((r) => r.from), ["2026-11-09", "2026-12-01"]);
+  const m = measure(data, facts, { from: "2026-11-09", cut: "2026-11-22" });
+  assert.deepEqual([kpiValue(m, "longest"), kpiValue(m, "longestClean"), kpiValue(m, "rate"), kpiValue(m, "done")], [7, 0, 7 / 12, 7]);
+});
+
+test("a first week of one day is neither the best period nor the worst", () => {
+  const habit = { ...daily, start: "2026-11-08" };
+  const perfect = dataWith(habit, logOf("h", { "2026-11-08": 1, ...days("2026-11-09", "2026-11-14"), ...days("2026-11-16", "2026-11-20") }));
+  const facts = buildFacts(perfect, [habit], TODAY);
+  assert.equal(bestRange(perfect, facts, "week", rangeFor("week", TODAY)).whole.from, "2026-11-09");
+  const missed = dataWith(habit, logOf("h", { ...days("2026-11-09", "2026-11-14"), ...days("2026-11-16", "2026-11-20") }));
+  const extremes = habitExtremes(habitFacts(missed, habit, TODAY), "week", TODAY);
+  assert.deepEqual([extremes.best.from, extremes.best.rate, extremes.worst.from], ["2026-11-09", 6 / 7, "2026-11-16"]);
+});
+
+test("an average comparison's rate is everything done over everything due, for the whole and for each habit", () => {
+  const late = { ...daily, start: "2026-11-15" };
+  const data = dataWith(late, logOf("h", { "2026-11-15": 1, ...days("2026-11-16", "2026-11-18") }));
+  const facts = buildFacts(data, [late], TODAY);
+  const avg = averageMeasure([measure(data, facts, { from: "2026-11-16", cut: "2026-11-22" }), measure(data, facts, { from: "2026-11-09", cut: "2026-11-15" })]);
+  assert.deepEqual([avg.done, avg.due, avg.rate, avg.rows[0].rate], [2, 4, 4 / 8, 4 / 8]);
+});
+
+const pairData = () => {
+  const a = { ...daily, id: "a", start: "2026-10-01" };
+  const b = { ...daily, id: "b", start: "2026-10-01" };
+  const data = dataWith([a, b]);
+  // 40 days: 14 with both, 6 with only a, 6 with only b, 14 with neither.
+  Object.keys(days("2026-10-01", "2026-11-09")).forEach((d, i) => {
+    const day = i < 14 ? { a: 1, b: 1 } : i < 20 ? { a: 1 } : i < 26 ? { b: 1 } : null;
+    if (day) data.log[d] = day;
+  });
+  return { a, b, data };
+};
+
+test("one shared miss is not a correlation: each side needs days and the link has to pass a chi-square test", () => {
+  const a = { ...daily, id: "a" };
+  const b = { ...daily, id: "b" };
+  const once = dataWith([a, b], logOf("a", days("2026-11-01", "2026-11-22")));
+  for (const d of Object.keys(once.log)) once.log[d].b = 1;
+  assert.deepEqual(correlations(once, [a, b], TODAY), []);
+  const pair = pairData();
+  const opts = { to: "2026-11-09", days: 40 };
+  const [found] = correlations(pair.data, [pair.a, pair.b], TODAY, opts);
+  assert.deepEqual([found.n, found.withDays, found.withoutDays, found.withA, found.withoutA, found.phi, found.avoidA, found.avoidB], [40, 20, 20, 0.7, 0.3, 0.4, false, false]);
+  assert.deepEqual(correlations(pair.data, [pair.a, pair.b], TODAY, { ...opts, minSide: 21 }), []);
+  // Four days of a done: a perfect split, but too few to tell.
+  const few = dataWith([a, b], logOf("a", days("2026-11-01", "2026-11-04")));
+  for (const d of Object.keys(few.log)) few.log[d].b = 1;
+  assert.deepEqual(correlations(few, [a, b], TODAY), []);
+});
+
+test("with more than 20 pairs to try, a correlation needs a stronger link", () => {
+  const { a, b, data } = pairData();
+  const others = Array.from({ length: 5 }, (_, i) => ({ ...daily, id: `o${i}`, start: "2026-10-01" }));
+  data.habits.push(...others);
+  const opts = { to: "2026-11-09", days: 40 };
+  assert.equal(correlations(data, [a, b, ...others.slice(0, 4)], TODAY, opts).length, 1);
+  assert.deepEqual(correlations(data, [a, b, ...others], TODAY, opts), []);
+});
+
+test("avoid habits are in patterns, a clean day counting as done", () => {
+  const run = { ...daily, id: "a" };
+  const smoking = { ...daily, id: "s", type: "avoid" };
+  const data = dataWith([run, smoking]);
+  data.tags.push({ id: "out", name: "Out" });
+  Object.keys(days("2026-11-01", "2026-11-23")).forEach((d, i) => {
+    data.log[d] = i % 2 ? { a: 1 } : { s: 1 };
+    data.days[d] = { mood: i % 2 ? 4 : 2, ...(i % 2 ? {} : { tags: ["out"] }) };
+  });
+  const { pairs, moods, tags } = patterns(data, [run, smoking], TODAY);
+  assert.deepEqual(pairs.map((c) => [c.a.id, c.b.id, c.avoidA, c.avoidB, c.withA, c.withoutA, c.n]), [["a", "s", false, true, 1, 0, 23]]);
+  assert.deepEqual(moods.map((m) => [m.habit.id, m.avoid, m.done, m.missed, m.doneDays, m.missedDays]), [["a", false, 4, 2, 11, 12], ["s", true, 4, 2, 11, 12]]);
+  assert.deepEqual(tags.map((e) => [e.on, e.off, e.dueOn, e.dueOff, e.worst.avoid]), [[0, 1, 24, 22, false]]);
+  assert.deepEqual([pairs, moods, tags], [correlations(data, [run, smoking], TODAY), moodLinks(data, [run, smoking], TODAY), tagEffects(data, [run, smoking], TODAY)]);
+});
+
+test("a mood link needs ten days on each side and a difference that stands out from the mood's spread", () => {
+  const data = dataWith(daily);
+  const moodsOf = (done, missed) => {
+    Object.keys(days("2026-11-01", "2026-11-23")).forEach((d, i) => {
+      if (i % 2) data.log[d] = { h: 1 };
+      data.days[d] = { mood: (i % 2 ? done : missed)[(i >> 1) % 4] };
+    });
+    return moodLinks(data, [daily], TODAY);
+  };
+  // 3.5 against 3, each spread from 1 to 5.
+  assert.deepEqual(moodsOf([5, 2, 5, 2], [1, 5, 1, 5]), []);
+  assert.deepEqual(moodsOf([4, 3, 4, 3], [3, 3, 3, 3]).map((m) => [m.done > m.missed, m.doneDays, m.missedDays]), [[true, 11, 12]]);
+  assert.deepEqual(moodLinks(data, [daily], TODAY, { days: 18, to: "2026-11-18" }), []);
+});
+
+test("a tag's effect needs enough habit-days due on its days and on the others, and says how many", () => {
+  const data = dataWith(daily, logOf("h", days("2026-11-05", "2026-11-23")));
+  data.tags.push({ id: "sick", name: "Sick" });
+  for (const d of ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]) data.days[d] = { tags: ["sick"] };
+  assert.deepEqual(tagEffects(data, [daily], TODAY), []);
+  assert.deepEqual(tagEffects(data, [daily], TODAY, { minDue: 4 }).map((e) => [e.days, e.dueOn, e.dueOff, e.on, e.off]), [[4, 4, 19, 0, 1]]);
+});
+
+test("due days start at the habit's start, and an avoid habit's open day is left out until it slips", () => {
+  const weekly = { ...daily, type: "weekly", target: 2, start: "2026-11-19" };
+  const data = dataWith(weekly, { "2026-11-20": { h: 1 } });
+  assert.deepEqual([...dueDays(data, weekly, "2026-11-09", TODAY, TODAY)], [["2026-11-19", false], ["2026-11-20", true], ["2026-11-21", false], ["2026-11-22", false], ["2026-11-23", false]]);
+  const avoid = { ...daily, type: "avoid", start: "2026-11-22" };
+  const clean = dataWith(avoid);
+  assert.deepEqual([...dueDays(clean, avoid, "2026-11-20", TODAY, TODAY)], [["2026-11-22", true], ["2026-11-23", true]]);
+  clean.log[TODAY] = { h: 1 };
+  assert.deepEqual([...dueDays(clean, avoid, "2026-11-20", TODAY, TODAY)].at(-1), [TODAY, false]);
+  assert.deepEqual([...dueDays(clean, avoid, "2026-11-20", TODAY, TODAY, (rule) => rule.type !== "avoid")], []);
+});
+
+test("the best week compares only weeks counted as the habit counts now", () => {
+  const gym = { ...daily, type: "weekly", target: 3, start: "2026-10-05" };
+  const data = dataWith(gym, logOf("h", { "2026-10-06": 1, "2026-10-07": 1, "2026-10-08": 1, "2026-10-13": 1 }));
+  assert.deepEqual([records(data, gym, TODAY, "2026-11-23").bestWeek, records(data, gym, TODAY, "2026-11-23").weeks], [3, 2]);
+  const tracked = withRules(gym, { track: "time" }, "2026-11-02", "today");
+  data.sessions = { "2026-11-03": { h: [40] }, "2026-11-10": { h: [25] }, [TODAY]: { h: [30] } };
+  for (const d of Object.keys(data.sessions)) data.log[d] = { h: 1 };
+  const r = records(data, tracked, TODAY, "2026-11-23");
+  assert.deepEqual([r.thisWeek, r.bestWeek, r.weeks, r.total], [30, 40, 2, 7]);
 });

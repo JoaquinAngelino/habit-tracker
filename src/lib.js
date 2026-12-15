@@ -17,7 +17,14 @@ export const weekStart = (iso) => addDays(iso, -weekday(iso));
 export const later = (a, b) => (a > b ? a : b);
 export const earlier = (a, b) => (a < b ? a : b);
 export const mean = (values) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : null);
-export const isIsoDate = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+// A day that exists: 2026-02-31 has the shape of a date and is not one.
+export const isIsoDate = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && fromUtc(toUtc(v)) === v;
+
+// Amounts are sums of fractions, and a converted unit rounds each one, so they are compared with this much slack.
+const SLACK = 1e-9;
+const slack = (n) => SLACK * Math.max(1, Math.abs(n));
+export const reaches = (value, target) => value >= target - slack(target);
+export const exceeds = (value, limit) => value > limit + slack(limit);
 
 // The same day of a later month, or that month's last day when it is shorter.
 export function addMonths(iso, n) {
@@ -50,6 +57,9 @@ function repair(item, rules) {
 const isTextList = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
 const optional = (valid) => (v) => (valid(v) ? v : undefined);
 const optionalText = optional((v) => typeof v === "string");
+const isCount = (n) => Number.isFinite(n) && n > 0;
+const isClock = (v) => typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+const isWeekdays = (v) => Array.isArray(v) && v.every((d) => Number.isInteger(d) && d >= 0 && d < 7);
 
 function repairHabit(habit, log) {
   const firstLogged = () => Object.keys(log).filter((date) => isIsoDate(date) && log[date][habit.id]).sort()[0];
@@ -60,10 +70,13 @@ function repairHabit(habit, log) {
     group: optionalText,
     groups: (v) => (isTextList(v) ? v : undefined),
     limit: optional(isMeasure),
+    target: optional(isCount),
+    minimum: optional(isMeasure),
+    every: optional((n) => Number.isInteger(n) && n >= 0),
     measures: repairMeasures,
     ratio: repairRatio,
-    time: optionalText,
-    days: optional(Array.isArray),
+    time: optional(isClock),
+    days: optional(isWeekdays),
     everyFrom: optional(isIsoDate),
   });
 }
@@ -81,8 +94,12 @@ const repairTask = (task) =>
     due: optionalDate,
     from: optionalDate,
     steps: repairSteps,
+    done: (v) => (v === undefined || isIsoDate(v) ? v : v ? localIso() : ""),
+    repeat: optionalText,
+    anchor: optional(isIsoDate),
+    fromAnchor: optional(isIsoDate),
     priority: optionalText,
-    time: optionalText,
+    time: optional(isClock),
     habitId: optionalText,
     labels: (v) => (isTextList(v) ? v : undefined),
   });
@@ -129,32 +146,44 @@ export function groupsOf(habit) {
   return first ? [first, ...new Set(rest)] : [...new Set(rest)];
 }
 
+// Two devices finishing a repeating task on different days each open its next one; the later one stands.
+function oneOpenPerSeries(tasks) {
+  const date = (x) => x.due || x.from || "";
+  const latest = new Map();
+  for (const x of tasks) if (x.series && !x.done && !(date(latest.get(x.series) ?? x) > date(x))) latest.set(x.series, x);
+  const out = tasks.filter((x) => !x.series || x.done || latest.get(x.series) === x);
+  return out.length === tasks.length ? tasks : out;
+}
+
 // Unknown fields and habit types are kept, so an older version never drops what a newer one saved.
-export function normalize(data) {
+// `known` are habits kept elsewhere, as when a file is imported into data that holds them.
+export function normalize(data, known = []) {
   if (!data || typeof data !== "object") return emptyData();
   const list = (items) => (Array.isArray(items) ? items : []);
   const isMap = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
   const map = (value) => (isMap(value) ? value : {});
-  const dayMap = (value) => Object.fromEntries(Object.entries(map(value)).filter(([, day]) => isMap(day)));
-  const log = dayMap(data.log);
-  // Older versions erase or delete a habit without knowing sessions, which would leave them behind.
-  const ids = new Set(list(data.habits).map((h) => h?.id));
-  const sessions = Object.fromEntries(
-    Object.entries(dayMap(data.sessions))
-      .map(([date, day]) => [date, Object.fromEntries(Object.entries(day).filter(([id]) => ids.has(id)).map(([id, v]) => [id, validSessions(v)]).filter(([, v]) => v.length))])
-      .filter(([, day]) => Object.keys(day).length),
-  );
+  const dayMap = (value) => Object.fromEntries(Object.entries(map(value)).filter(([date, day]) => isIsoDate(date) && isMap(day)));
+  // A habit deleted on one device can still be logged from another, and older versions leave sessions behind.
+  const ids = new Set([...known, ...list(data.habits).map((h) => h?.id)]);
+  const ofHabits = (value, clean) =>
+    Object.fromEntries(
+      Object.entries(dayMap(value))
+        .map(([date, day]) => [date, Object.fromEntries(Object.entries(day).filter(([id]) => ids.has(id)).map(([id, v]) => [id, clean(v)]).filter(([, v]) => present(v)))])
+        .filter(([, day]) => Object.keys(day).length),
+    );
+  const log = ofHabits(data.log, (v) => (isCount(v) ? v : 0));
+  const sessions = ofHabits(data.sessions, validSessions);
   return {
     ...data,
     v: 1,
     habits: list(data.habits).filter((h) => h?.id).map((h) => repairHabit(h, log)),
     goals: list(data.goals).filter((g) => g?.id && g.habitId),
-    tasks: list(data.tasks).filter((x) => x?.id).map(repairTask),
+    tasks: oneOpenPerSeries(list(data.tasks).filter((x) => x?.id).map(repairTask)),
     breaks: list(data.breaks).filter((b) => b?.id && b.from && b.to),
     tags: list(data.tags).filter((x) => x?.id).map((x) => repair(x, { name: textOr("") })),
     log,
-    skips: dayMap(data.skips),
-    notes: dayMap(data.notes),
+    skips: ofHabits(data.skips, (v) => v),
+    notes: ofHabits(data.notes, (v) => v),
     sessions,
     days: Object.fromEntries(Object.entries(dayMap(data.days)).map(([date, day]) => [date, cleanDay(day)])),
   };
@@ -187,7 +216,7 @@ const ruleOf = (habit) => ({
   ...(habit.type === "avoid" && { limit: habit.limit ?? 0, per: periodOf(habit) }),
   type: habit.type,
   target: habit.target ?? 1,
-  days: habit.days ?? [],
+  days: [...(habit.days ?? [])].sort(),
   every: habit.every ?? 0,
   everyFrom: everyFrom(habit),
   track: habit.track ?? "",
@@ -322,8 +351,8 @@ export function restoreOps(data, habit, today, newId) {
 
 // An avoid habit logs how much there was; only going over its limit is a slip, so an empty day is a good one.
 export function isDone(habit, value) {
-  if (habit.type === "avoid") return !(value > (habit.limit || 0));
-  if (isAmount(habit)) return value >= (habit.target || 1);
+  if (habit.type === "avoid") return !exceeds(value, habit.limit || 0);
+  if (isAmount(habit)) return reaches(value, habit.target || 1);
   return value > 0;
 }
 
@@ -357,11 +386,14 @@ export const sessionsOn = (data, id, date) => (data.sessions?.[date]?.[id] ?? []
 
 // The day's sessions either add up to one or count each on its own; only those reaching the minimum count.
 export function countSessions(rule, values) {
+  if (!values.length) return 0;
   const counted = rule.combine === "separate" ? values : [values.reduce((a, b) => a + b, 0)];
-  return counted.filter((v) => v >= (rule.minimum || 0)).length;
+  return counted.filter((v) => reaches(v, rule.minimum || 0)).length;
 }
 
 // Times an older version added by hand on a day with sessions: the log never holds more than one per session.
+// Counted against the sessions there are, not those that count: a log written on another device under a lower
+// minimum would otherwise pass for times added by hand.
 export const handAdded = (data, id, date) => Math.max(0, entry(data, id, date) - sessionsOn(data, id, date).length);
 
 // Times on `date` that count toward the target.
@@ -385,12 +417,12 @@ export function recountOps(data, before, after) {
   return ops;
 }
 
-// The target from `start` (a period's first day, or the habit's first if later) to `full`, shrunk by the days on
-// break, rounded up; 0 when all of them are.
-function targetIn(data, rule, start, full) {
+// The target of the period from `first` to `full`, shrunk by its days on break and by those before `start`, the
+// day the habit or its rules began; rounded up, 0 when no day is left.
+function targetIn(data, rule, first, start, full) {
   const target = rule.target || 1;
-  if (!data.breaks?.length) return target;
-  const length = daysBetween(start, full) + 1;
+  if (start === first && !data.breaks?.length) return target;
+  const length = daysBetween(first, full) + 1;
   let free = 0;
   for (let d = start; d <= full; d = addDays(d, 1)) if (!onBreak(data, rule, d)) free++;
   return free === length ? target : Math.ceil((target * free) / length);
@@ -413,9 +445,9 @@ export function periodCount(data, habit, date) {
 
 // The period's target after breaks; a period wholly on break keeps its usual one, met only as a bonus.
 export const periodTarget = (data, habit, date) => {
-  const { first, full } = periodSpan(habit, date);
+  const { start, first, full } = periodSpan(habit, date);
   const rule = habitAt(habit, full);
-  return targetIn(data, rule, first, full) || rule.target || 1;
+  return targetIn(data, rule, start, first, full) || rule.target || 1;
 };
 
 // Whether a period from `start` to `end` met `rule`, and the day it did; an avoid habit's, the day it went over.
@@ -424,7 +456,7 @@ function tally(data, rule, start, end, target) {
     let sum = 0;
     for (let d = start; d <= end; d = addDays(d, 1)) {
       sum += entry(data, rule.id, d);
-      if (sum > (rule.limit || 0)) return { met: false, on: d };
+      if (exceeds(sum, rule.limit || 0)) return { met: false, on: d };
     }
     return { met: true, on: end };
   }
@@ -432,7 +464,7 @@ function tally(data, rule, start, end, target) {
   let sum = 0;
   for (let d = start; d <= end; d = addDays(d, 1)) {
     sum += timesOn(data, rule, d);
-    if (sum >= target) return { met: true, on: d };
+    if (reaches(sum, target)) return { met: true, on: d };
   }
   return { met: false, on: end };
 }
@@ -465,13 +497,14 @@ export function periodsOf(data, habit, from, to) {
     const { unit } = r;
     const p = PERIODS[unit];
     const next = runs[run + 1];
+    if (r.from > to) return;
     const lastStart = p.start(r.to && r.to < to ? r.to : to);
     for (let d = p.start(later(from, r.from)); d <= lastStart; d = p.next(d)) {
       const full = unit === "day" ? d : addDays(p.next(d), -1);
       const cut = next && full >= next.from;
       const end = cut ? addDays(next.from, -1) : full;
       const rule = habitAt(habit, end);
-      const target = unit === "day" ? 1 : targetIn(data, rule, later(d, r.from), full);
+      const target = unit === "day" ? 1 : targetIn(data, rule, d, later(d, r.from), full);
       const { met, on } = tally(data, rule, d, end, target || rule.target || 1);
       if (cut) {
         if (met) out.push({ start: d, end, unit, rule, run, met, off: false, on: earlier(on, to) });
@@ -556,7 +589,7 @@ export function recentLevels(data, habit, today, weeks) {
   return Array.from({ length: weeks * 7 }, (_, i) => level(data, habit, addDays(first, i), today));
 }
 
-export const isDatedGoal = (goal) => isIsoDate(goal.start) && isIsoDate(goal.deadline);
+export const isDatedGoal = (goal) => isIsoDate(goal.start) && isIsoDate(goal.deadline) && goal.target > 0;
 export const GOAL_UNITS = ["week", "month"];
 export const ALL_HABITS = "*";
 // A rate to reach each week or month, or the last one to beat. Older versions skip these.
@@ -569,7 +602,7 @@ const MAX_WAIT = 365 * 100;
 export function overOn(data, rule, date) {
   let sum = 0;
   for (let d = PERIODS[periodOf(rule)].start(date); d <= date; d = addDays(d, 1)) sum += entry(data, rule.id, d);
-  return sum > (rule.limit || 0);
+  return exceeds(sum, rule.limit || 0);
 }
 
 // Whether `date` was done by `rule`, a tracked habit counting its sessions.
@@ -586,20 +619,21 @@ export function goalProgress(data, goal, habit, today) {
     const rule = habitAt(habit, d);
     done += periodOf(rule) !== "day" && rule.type !== "avoid" ? timesOn(data, rule, d) : isAmount(rule) ? v : doneOn(data, rule, d) ? 1 : 0;
   }
+  const target = goal.target > 0 ? goal.target : 0;
   const span = daysBetween(goal.start, goal.deadline) + 1;
   const elapsed = Math.min(span, Math.max(0, daysBetween(goal.start, today) + 1));
-  const expected = (goal.target * elapsed) / span;
+  const expected = (target * elapsed) / span;
   const daysLeft = Math.max(0, daysBetween(today, goal.deadline) + 1);
-  const remaining = Math.max(0, goal.target - done);
-  const status = done >= goal.target ? "done" : today > goal.deadline ? "missed" : done >= expected ? "ahead" : "behind";
+  const remaining = Math.max(0, target - done);
+  const status = target && reaches(done, target) ? "done" : today > goal.deadline ? "missed" : done >= expected ? "ahead" : "behind";
   // The day the target falls at the pace kept since the goal began; none when that is past any date shown.
   const pace = elapsed ? done / elapsed : 0;
   const wait = pace > 0 ? Math.ceil(remaining / pace) : Infinity;
   return {
     done,
     eta: (status === "ahead" || status === "behind") && wait <= MAX_WAIT ? addDays(today, wait) : null,
-    pct: Math.min(1, done / goal.target),
-    expectedPct: Math.min(1, expected / goal.target),
+    pct: target ? Math.min(1, done / target) : 0,
+    expectedPct: target ? Math.min(1, expected / target) : 0,
     diff: done - expected,
     daysLeft,
     perDay: daysLeft ? remaining / daysLeft : remaining,
@@ -617,6 +651,8 @@ function upsert(list, item) {
 const HABIT_DAY_MAPS = { log: "log", skip: "skips", note: "notes", session: "sessions" };
 
 const repeated = (date, repeat, k) => (repeat === "daily" ? addDays(date, k) : repeat === "weekly" ? addDays(date, 7 * k) : addMonths(date, k));
+// A repeat a newer version added is not this one's to move.
+const repeats = (task) => REPEATS.includes(task.repeat) && Boolean(task.repeat);
 
 // Repeats from `first` to the first date after both today and `current`.
 function repeatsAfter(first, current, repeat, today) {
@@ -644,8 +680,9 @@ export const isUpcoming = (task, today) => !task.done && isIsoDate(task.from) &&
 // Its due date comes next after today, or its start when it has no due date; the other date moves as many repeats,
 // so a window such as the 1st to the 10th stays that window. `fromAnchor` is the start of the series' first task.
 // The next one's ID comes from the series and its date, so two devices finishing the same task open the same one.
-export function completeTask(task, today, newId) {
-  if (!task.repeat) return [{ t: "task", task: { ...task, done: today } }];
+// A next one already finished, as after an undo, is left as it is.
+export function completeTask(task, today, newId, tasks = []) {
+  if (!repeats(task)) return [{ t: "task", task: { ...task, done: today } }];
   const series = task.series || task.id;
   const next = { ...task, series, created: today };
   const fromAnchor = task.fromAnchor || task.from;
@@ -661,7 +698,8 @@ export function completeTask(task, today, newId) {
   }
   next.id = `${series}-${next.due || next.from}`;
   if (task.steps) next.steps = task.steps.map((s) => ({ ...s, id: newId(), done: false }));
-  return [{ t: "task", task: next }, { t: "task", task: { ...task, done: today, nextId: next.id } }];
+  const finished = tasks.some((x) => x.id === next.id && x.done);
+  return [...(finished ? [] : [{ t: "task", task: next }]), { t: "task", task: { ...task, done: today, nextId: next.id } }];
 }
 
 // A repeating task moved to another date repeats from it; its other date keeps its own day.
@@ -721,20 +759,20 @@ const isTime = (v) => typeof v === "string" && /^\d{2}:\d{2}$/.test(v);
 // The day an open task with a time reminds on: its due date, or its start when it has none.
 const taskRemindDate = (task) => (!task.done && isTime(task.time) && (isIsoDate(task.due) ? task.due : isIsoDate(task.from) ? task.from : "")) || "";
 
-// Each time of day to remind at as a minute of the UTC day, with its UTC weekdays as bits, Sunday first; a plain
+// Each time of day to remind at as a minute of the local day, with its weekdays as bits, Sunday first; a plain
 // minute means every day. They come from habits, from open tasks on the weekday they are due, and from `nudge`,
-// the evening check. Offsets shift with daylight saving, so these are sent again on each visit.
-export function reminderTimes(habits, now = new Date(), { tasks = [], nudge = "" } = {}) {
+// the evening check. The server is sent the device's time zone with them and keeps the clock, so they hold
+// through daylight saving.
+export function reminderTimes(habits, { tasks = [], nudge = "" } = {}) {
   const at = new Map();
   const add = (time, weekdays) => {
-    const local = new Date(now.getFullYear(), now.getMonth(), now.getDate(), +time.slice(0, 2), +time.slice(3, 5));
-    const minute = local.getUTCHours() * 60 + local.getUTCMinutes();
-    const shift = local.getUTCDay() - local.getDay() + 7;
-    const days = weekdays.reduce((bits, d) => bits | (1 << ((d + 1 + shift) % 7)), 0);
+    const minute = +time.slice(0, 2) * 60 + +time.slice(3, 5);
+    if (+time.slice(0, 2) > 23 || +time.slice(3, 5) > 59) return;
+    const days = weekdays.reduce((bits, d) => bits | (1 << ((d + 1) % 7)), 0);
     at.set(minute, (at.get(minute) ?? 0) | days);
   };
   for (const habit of habits) {
-    if (habit.time) add(habit.time, canSchedule(habit) && !(habit.every > 1) && habit.days?.length ? habit.days : ALL_WEEKDAYS);
+    if (isTime(habit.time)) add(habit.time, canSchedule(habit) && !(habit.every > 1) && habit.days?.length ? habit.days : ALL_WEEKDAYS);
   }
   for (const task of tasks) {
     const date = taskRemindDate(task);
@@ -790,8 +828,42 @@ export const timerMinutes = (startMs, nowMs) => Math.min(MAX_TIMER_MINUTES, Math
 const present = (v) => (Array.isArray(v) ? v.length > 0 : Boolean(v));
 const compactDay = (day) => Object.fromEntries(Object.entries(day).filter(([, v]) => present(v)));
 
+// A patch changes only the fields it names, null removing one, so edits to different fields on two devices
+// both stay; one for an item deleted meanwhile does nothing.
+function patched(list, op) {
+  const item = list.find((x) => x.id === op.id);
+  if (!item) return;
+  const next = { ...item };
+  for (const [field, value] of Object.entries(op.patch)) {
+    if (value == null) delete next[field];
+    else next[field] = value;
+  }
+  upsert(list, next);
+}
+
+// What turns `before` into `after`, as a patch op of kind `t`.
+export function patchOp(t, before, after) {
+  const patch = {};
+  for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (JSON.stringify(before[field]) !== JSON.stringify(after[field])) patch[field] = after[field] ?? null;
+  }
+  return { t, id: after.id, patch };
+}
+
+const PATCHED = { habit: "habits", task: "tasks", goal: "goals", break: "breaks" };
+
+// An edit to a habit, task, goal or break the data already holds becomes a patch.
+export function asPatch(data, op) {
+  const item = op[op.t];
+  const before = PATCHED[op.t] && item && (data[PATCHED[op.t]] ?? []).find((x) => x.id === item.id);
+  return before ? patchOp(op.t, before, item) : op;
+}
+
 export function applyOp(data, op) {
-  if (HABIT_DAY_MAPS[op.t]) {
+  if ((HABIT_DAY_MAPS[op.t] || op.t === "day") && !isIsoDate(op.date)) return data;
+  if (PATCHED[op.t] && op.patch) {
+    patched((data[PATCHED[op.t]] ??= []), op);
+  } else if (HABIT_DAY_MAPS[op.t]) {
     const days = (data[HABIT_DAY_MAPS[op.t]] ??= {});
     const day = (days[op.date] ??= {});
     if (present(op.v)) day[op.id] = op.v;
@@ -824,7 +896,7 @@ export function applyOp(data, op) {
     const empty = emptyData();
     for (const name of IMPORTED) data[name] = empty[name];
   } else if (op.t === "import") {
-    const out = addMissing(data, normalize(op.data));
+    const out = addMissing(data, normalize(op.data, data.habits.map((h) => h.id)));
     for (const name of IMPORTED) data[name] = out[name];
   } else if (op.t === "habit") {
     upsert(data.habits, op.habit);
@@ -902,6 +974,7 @@ function opKey(op) {
   if (op.t === "share") return "share";
   if (op.t === "step") return `step:${op.task}:${op.step.id}`;
   if (op.t === "day") return `day:${op.date}:${Object.keys(op.patch)}`;
+  if (PATCHED[op.t] && op.patch) return `${op.t}:${op.id}`;
   const item = op.habit ?? op.goal ?? op.task ?? op.break ?? op.tag;
   return item ? `${op.t}:${item.id}` : null;
 }
@@ -910,7 +983,19 @@ function opKey(op) {
 export function queue(ops, op) {
   const last = ops.at(-1);
   const key = opKey(op);
-  return last && key && opKey(last) === key ? [...ops.slice(0, -1), op] : [...ops, op];
+  if (!last || !key || opKey(last) !== key) return [...ops, op];
+  if (!op.patch) return [...ops.slice(0, -1), op];
+  // A patch after the op that made the item, or after another patch, folds into it.
+  const item = last[last.t];
+  const merged = item ? replay({ [PATCHED[op.t]]: [item] }, [op])[PATCHED[op.t]][0] : null;
+  return [...ops.slice(0, -1), merged ? { ...last, [last.t]: merged } : { ...op, patch: { ...last.patch, ...op.patch } }];
+}
+
+// The list without the day entries a later one for the same habit and day overwrites.
+export function compact(ops) {
+  const last = new Map();
+  ops.forEach((op, i) => HABIT_DAY_MAPS[op.t] && last.set(opKey(op), i));
+  return ops.filter((op, i) => !HABIT_DAY_MAPS[op.t] || last.get(opKey(op)) === i);
 }
 
 export const PRIORITIES = ["high", "", "low"];
@@ -955,7 +1040,8 @@ export function unitFactor(from, to) {
   return a && b && a[0] === b[0] && a[1] !== b[1] ? a[1] / b[1] : null;
 }
 
-const scaled = (v, factor) => Math.round(v * factor * 1e6) / 1e6;
+// Significant digits, so an amount too small for a fixed number of decimals does not turn into none.
+const scaled = (v, factor) => Number((v * factor).toPrecision(12));
 
 // Where a rule keeps amounts in the habit's unit: each day's entry, each session, or nowhere.
 const unitUse = (rule) =>

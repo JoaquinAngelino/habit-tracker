@@ -1,14 +1,29 @@
 // A key-value store over IndexedDB. When the browser blocks it, reads find nothing and writes return false;
 // a failed read rejects, so a copy that exists but cannot be read is never mistaken for none.
 let opening = null;
+// Some browsers leave an open request unanswered; the app must not wait on it for ever.
+const OPEN_TIMEOUT = 5_000;
 
 function open() {
   opening ??= new Promise((resolve) => {
     try {
       const request = indexedDB.open("habit-tracker", 1);
+      const timer = setTimeout(() => resolve(null), OPEN_TIMEOUT);
+      const settle = (db) => {
+        clearTimeout(timer);
+        resolve(db);
+      };
       request.onupgradeneeded = () => request.result.createObjectStore("kv");
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
+      request.onsuccess = () => {
+        const db = request.result;
+        // A connection the browser closed throws on every use, so the next call opens a new one.
+        db.onclose = db.onversionchange = () => {
+          opening = null;
+          db.close();
+        };
+        settle(db);
+      };
+      request.onerror = request.onblocked = () => settle(null);
     } catch {
       resolve(null);
     }

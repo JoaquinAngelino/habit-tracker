@@ -5,10 +5,14 @@ compatibility_date = "2026-11-01"
 [vars]
 # The OAuth client ID from Google Cloud. It is public: it ships in the page too.
 GOOGLE_CLIENT_ID = "657713120724-h1fovv0r8vjtf539cjmrvlo28ook5tf7.apps.googleusercontent.com"
-ALLOWED_ORIGINS = "https://joaquinangelino.github.io,http://localhost:8765"
+# The only origins answered, and the only ones a passkey may come from. Local work uses the dev environment below.
+ALLOWED_ORIGINS = "https://joaquinangelino.github.io"
 # Reminders stay off until both VAPID keys are set. The private one is a secret: npx wrangler secret put VAPID_PRIVATE_KEY
 VAPID_PUBLIC_KEY = "BPdKCsKbos4nnImrVCCnULPrD_lXImjkZSGRanvRBKyhio9VVQw2UIZAiA4vNTneIbCo0B4BNs-Y-ZCCW7fc7fQ"
 VAPID_SUBJECT = "https://joaquinangelino.github.io/habit-tracker/"
+# Most devices one run of the reminder cron pushes to. Each push is an outgoing request, and the Free plan
+# allows a worker 50 per run, the run's own queries included; on a paid plan this can go up to about 900.
+MAX_REMINDED = "40"
 
 [observability]
 enabled = true
@@ -21,6 +25,20 @@ invocation_logs = false
 crons = ["* * * * *"]
 
 [[d1_databases]]
+binding = "DB"
+database_name = "habit-tracker"
+database_id = "798807b9-a8da-4c81-aef3-7a9580056532"
+migrations_dir = "migrations"
+
+# Local work: npx wrangler dev --env dev. An environment inherits neither vars nor bindings, so both are repeated.
+[env.dev.vars]
+GOOGLE_CLIENT_ID = "657713120724-h1fovv0r8vjtf539cjmrvlo28ook5tf7.apps.googleusercontent.com"
+ALLOWED_ORIGINS = "https://joaquinangelino.github.io,http://localhost:8765"
+VAPID_PUBLIC_KEY = "BPdKCsKbos4nnImrVCCnULPrD_lXImjkZSGRanvRBKyhio9VVQw2UIZAiA4vNTneIbCo0B4BNs-Y-ZCCW7fc7fQ"
+VAPID_SUBJECT = "https://joaquinangelino.github.io/habit-tracker/"
+MAX_REMINDED = "40"
+
+[[env.dev.d1_databases]]
 binding = "DB"
 database_name = "habit-tracker"
 database_id = "798807b9-a8da-4c81-aef3-7a9580056532"

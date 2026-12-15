@@ -35,18 +35,19 @@ async function call(path, { method = "GET", session, body, bytes, raw = Boolean(
 
 export const signIn = (credential) => call("/session", { method: "POST", body: { credential } });
 export const signOut = (session) => call("/session", { method: "DELETE", session });
-export const deleteAccount = (session) => call("/account", { method: "DELETE", session });
-export const passkeyChallenge = () => call("/passkey/challenge", { method: "POST" });
-// The server refuses a change to passkeys from a session that is not fresh.
+export const passkeyChallenge = (session) => call("/passkey/challenge", { method: "POST", session }).catch((err) => needsFresh(err));
+// The server refuses to delete the account, or to change passkeys or the recovery key, from a session that is not fresh.
 const needsFresh = (err) => {
   if (err.status === 403) err.code = "errFreshSignIn";
   throw err;
 };
+export const deleteAccount = (session) => call("/account", { method: "DELETE", session }).catch(needsFresh);
 export const passkeyRegister = (body, session) => call("/passkey/register", { method: "POST", body, session }).catch(needsFresh);
 export const passkeyCount = (session) => call("/passkeys", { session });
 export const removePasskeys = (session) => call("/passkeys", { method: "DELETE", session }).catch(needsFresh);
 export const passkeySignIn = (body) => call("/passkey/session", { method: "POST", body });
-export const setReminders = (session, endpoint, minutes) => call("/reminders", { method: "PUT", session, body: { endpoint, minutes } });
+// `minutes` are local to `zone`, the device's IANA time zone.
+export const setReminders = (session, endpoint, minutes, zone) => call("/reminders", { method: "PUT", session, body: { endpoint, minutes, zone } });
 
 const readBytes = async (path, session) => new Uint8Array(await (await call(path, { session, raw: true })).arrayBuffer());
 
@@ -57,10 +58,14 @@ export const updateLink = async (kind, session, body) => (await call(`/link/${ki
 export const removeLink = (kind, session) => call(`/link/${kind}`, { method: "DELETE", session });
 export const feedUrl = (token) => `${API}/feed/${token}.ics`;
 export const readShare = (token) => readBytes(`/share/${token}`);
-export const saveRecovery = async (session, body) => void (await call("/recovery", { method: "PUT", session, bytes: body }));
+export const saveRecovery = async (session, body) => void (await call("/recovery", { method: "PUT", session, bytes: body }).catch(needsFresh));
 export const readRecovery = (session) => readBytes("/recovery", session);
 
 const file = async (res) => ({ version: res.headers.get("X-Version"), bytes: new Uint8Array(await res.arrayBuffer()) });
+
+// Envelopes that later writes replaced, newest first, as { version, savedAt, size }; `readHistory` gives one as `readFile` would.
+export const listHistory = (session) => call("/vault/history", { session });
+export const readHistory = async (session, version) => file(await call(`/vault/history/${encodeURIComponent(version)}`, { session, raw: true }));
 
 // `held` is the copy already on the device; the server sends the data only when it has a different one.
 // Versions travel in headers so the URL, and with it the browser's cached CORS preflight, never changes.

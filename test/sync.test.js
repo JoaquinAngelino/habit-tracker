@@ -11,11 +11,23 @@ test("sealed data opens with the same passphrase and fails with another", async 
   const bytes = await seal({ a: 1 }, await deriveKey("right horse", salt, 100_000), salt, 100_000);
   assert.ok(bytes instanceof Uint8Array);
   const envelope = readEnvelope(bytes);
-  assert.deepEqual([envelope.v, envelope.iterations], [3, 100_000]);
+  assert.deepEqual([envelope.v, envelope.iterations], [4, 100_000]);
   assert.deepEqual(envelope.salt, salt);
   assert.deepEqual(await unseal(envelope, await deriveKey("right horse", salt, 100_000)), { a: 1 });
   await assert.rejects(unseal(envelope, await deriveKey("wrong horse", salt, 100_000)), { name: "OperationError" });
   assert.throws(() => readEnvelope(new Uint8Array([9, 9, 9])), { code: "errFormat" });
+});
+
+test("a file's header is sealed with its data, and the format before that still opens", async () => {
+  const salt = newSalt();
+  const key = await deriveKey("right horse", salt, 100_000);
+  const bytes = await seal({ a: 1 }, key, salt, 100_000);
+  const forged = bytes.slice();
+  forged[0] = 3;
+  await assert.rejects(unseal(readEnvelope(forged), key), { name: "OperationError" });
+  const older = await seal({ a: 2 }, key, salt, 100_000, 3);
+  assert.equal(readEnvelope(older).v, 3);
+  assert.deepEqual(await unseal(readEnvelope(older), key), { a: 2 });
 });
 
 test("files are compressed raw bytes, and the older JSON text formats still open", async () => {
