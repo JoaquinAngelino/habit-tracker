@@ -65,6 +65,7 @@ export function showStatus(state, err = null) {
 
 // The server no longer knows this session; the device keeps its data until Sign out.
 function endSession() {
+  ui.fresh = null;
   saveSecret(SESSION_KEY, "");
   stopReminding();
   paintSettings();
@@ -215,12 +216,10 @@ function loadAccountInfo() {
   return promise;
 }
 
-// However it is opened, an account is known on the device by the server's ID for it. Before the server sent
-// that ID, a device knew a Google account by its Google ID.
 // The same account signed in again, for something only a fresh session may do: the new session takes the old
 // one's place and what was asked for goes on. Another account's sign-in is closed and nothing changes.
 function freshSession({ token, userId, googleSub }) {
-  const next = ui.fresh;
+  const { next, sub, at } = ui.fresh;
   ui.fresh = null;
   if (settings.sub !== `id:${userId}` && settings.sub !== googleSub) {
     signOut(token).catch(() => {});
@@ -230,16 +229,21 @@ function freshSession({ token, userId, googleSub }) {
   signOut(secret(SESSION_KEY)).catch(() => {});
   saveSecret(SESSION_KEY, token);
   paintSettings();
-  next();
+  // One asked for long ago, or in another account, may no longer be what the person means.
+  if (sub === settings.sub && Date.now() - at < FRESH_WAIT) next();
 }
+
+const FRESH_WAIT = 5 * 60_000;
 
 // Shows the ways to sign in beside the open account; `next` runs once one of them is used.
 function askFresh(next) {
-  ui.fresh = next;
+  ui.fresh = { next, sub: settings.sub, at: Date.now() };
   paintSettings();
   $("#freshHint").scrollIntoView({ block: "center" });
 }
 
+// However it is opened, an account is known on the device by the server's ID for it. Before the server sent
+// that ID, a device knew a Google account by its Google ID.
 async function startAccount(account) {
   if (ui.fresh && inAccount()) return freshSession(account);
   const { userId, googleSub } = account;
@@ -264,6 +268,7 @@ async function startAccount(account) {
 }
 
 function openAccount({ token, googleSub, email }, sub) {
+  ui.fresh = null;
   if (settings.sub && settings.sub !== sub) {
     if (googleSub && settings.sub === googleSub) store.rename(`account:${googleSub}`, `account:${sub}`);
     else {
@@ -671,7 +676,8 @@ async function signOutAccount({ discard = false } = {}) {
 // Leaves nothing of the account on this device: data, passphrase, email and sign-in.
 function clearDevice() {
   ui.confirm = null;
-  store.reset();
+  ui.fresh = null;
+  store.reset().then((removed) => removed || toast(t("errWipe")));
   for (const key of SECRET_KEYS) saveSecret(key, "");
   $("#passphrase").value = "";
   forgetAccountInfo();
@@ -781,6 +787,7 @@ export function initSettings() {
   $("#syncMode").addEventListener("change", (e) => {
     settings.mode = e.target.value;
     ui.confirm = null;
+    ui.fresh = null;
     if (settings.mode !== "account") stopReminding();
     saveSettings();
     paintSettings();

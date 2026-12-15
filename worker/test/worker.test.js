@@ -947,3 +947,24 @@ test("a challenge asked with a session too old to add a passkey is refused befor
   assert.equal((await call("POST", "/passkey/challenge", { token })).status, 403);
   assert.equal((await call("POST", "/passkey/challenge")).status, 200);
 });
+
+test("a new passphrase drops what the old one opened, only from a fresh session and only when it is saved", async () => {
+  const token = await signIn();
+  const other = await signIn();
+  let version = "0";
+  for (const n of [1, 2]) version = (await call("PUT", "/vault", { token, bytes: new Uint8Array([n]), headers: { "X-Version": version } })).headers.get("X-Version");
+  assert.equal((await call("PUT", "/recovery", { token, bytes: new Uint8Array(40) })).status, 204);
+  const kept = () => ["vault_history", "recovery", "sessions"].map((table) => count(`SELECT COUNT(*) AS n FROM ${table}`));
+  const rekey = (v) => call("POST", "/vault/rekey", { token, bytes: new Uint8Array([9]), headers: { "X-Version": v } });
+  assert.equal((await rekey("stale")).status, 409);
+  assert.deepEqual(kept(), [1, 1, 2]);
+  env.DB.sql.exec("UPDATE sessions SET created_at = created_at - 3600000");
+  assert.equal((await rekey(version)).status, 403);
+  assert.deepEqual(kept(), [1, 1, 2]);
+  env.DB.sql.exec("UPDATE sessions SET created_at = created_at + 3600000");
+  const done = await rekey(version);
+  assert.equal(done.status, 204);
+  assert.deepEqual(kept(), [0, 0, 1]);
+  assert.equal((await call("GET", "/vault", { token: other })).status, 401);
+  assert.equal((await call("GET", "/vault", { token })).headers.get("X-Version"), done.headers.get("X-Version"));
+});

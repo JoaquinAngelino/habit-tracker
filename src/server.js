@@ -20,12 +20,12 @@ async function fail(res, session) {
 }
 
 // JSON both ways, unless `bytes` are sent or the response is wanted `raw`.
-async function call(path, { method = "GET", session, body, bytes, raw = Boolean(bytes) } = {}) {
+async function call(path, { method = "GET", session, body, bytes, version, raw = Boolean(bytes) } = {}) {
   const type = bytes ? "application/octet-stream" : body && "application/json";
   const res = await fetch(API + path, {
     method,
     cache: "no-store",
-    headers: { ...auth(session), ...(type && { "Content-Type": type }) },
+    headers: { ...auth(session), ...(type && { "Content-Type": type }), ...(version && { "X-Version": version }) },
     body: bytes ?? (body && JSON.stringify(body)),
   });
   if (!res.ok) await fail(res, session);
@@ -75,6 +75,12 @@ export async function readFile(cfg, held) {
   if (res.status === 204) return held;
   if (!res.ok) await fail(res, cfg.session);
   return file(res);
+}
+
+// Replaces the file with one sealed under another passphrase; the server drops what the old one opened.
+export async function rekeyFile(cfg, bytes, version) {
+  const res = await call("/vault/rekey", { method: "POST", session: cfg.session, bytes, version }).catch(needsFresh);
+  return res.headers.get("X-Version");
 }
 
 export async function writeFile(cfg, bytes, version) {

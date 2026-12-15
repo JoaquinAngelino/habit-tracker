@@ -1,7 +1,7 @@
 import { emptyData, normalize, replay, queue, applyOp, asPatch, compact, merge, hasData } from "./lib.js";
 import { deriveKey, seal, unseal, readEnvelope, newSalt, packJson, unpackJson, toB64, fromB64, ITERATIONS, SEALED_FORMAT } from "./crypto.js";
 import * as idb from "./idb.js";
-import { readFile, writeFile } from "./server.js";
+import { readFile, writeFile, rekeyFile } from "./server.js";
 import { local, read, write } from "./storage.js";
 
 const COPY_KEY = "synced";
@@ -13,6 +13,8 @@ const PENDING_KEY = "ht.pending.v1";
 const CHANGED_KEY = "ht.changed";
 // Set once IndexedDB has held the copy, so a visit where it cannot be opened knows there is one it cannot see.
 const HELD_KEY = "ht.idb";
+// Set from sign-out until the copy in IndexedDB is gone, so one that could not be removed is never shown again.
+const WIPE_KEY = "ht.wipe";
 // Batch edits: each save is a server request.
 const SAVE_DELAY = 30_000;
 // Phones hide and show the app often; checking on every return would burn server requests.
@@ -71,14 +73,14 @@ function fromSaved(saved, bytes, base) {
 }
 
 // Throws when IndexedDB holds a copy it cannot read and there is no other.
-async function loadCopy(usable) {
+async function loadCopy(usable, wiped) {
   const saved = parse(read(local, LOCAL_COPY_KEY));
   // Written only when IndexedDB failed, so it is newer than anything there.
   const fallback = saved?.format === 2 ? fromSaved(saved, saved.bytes && fromB64(saved.bytes), saved.base) : null;
   if (fallback && !fallback.partial) return { ...fallback, migrate: true };
   let stored;
   try {
-    stored = await idb.get(COPY_KEY);
+    stored = wiped ? null : await idb.get(COPY_KEY);
   } catch (err) {
     if (!fallback) throw err;
     return fallback;
@@ -164,6 +166,7 @@ export function createStore({ config, onChange, onStatus }) {
       .then(async () => {
         if (useIdb && (await idb.set(COPY_KEY, { ...fields, base: await packJson(fields.base) }))) {
           write(local, HELD_KEY, "1");
+          write(local, WIPE_KEY, null);
           write(local, LOCAL_COPY_KEY, null);
           write(local, CHANGED_KEY, String(Math.random()));
           return true;
@@ -181,10 +184,12 @@ export function createStore({ config, onChange, onStatus }) {
     // Cleared first, so a save made while this reads marks the tab stale again.
     stale = false;
     useIdb = await idb.usable();
+    const wipe = read(local, WIPE_KEY) === "1";
+    if (wipe && (await idb.remove(COPY_KEY))) write(local, WIPE_KEY, null);
     let copy = null;
     let unread = !useIdb && read(local, HELD_KEY) === "1";
     try {
-      copy = await loadCopy(useIdb);
+      copy = await loadCopy(useIdb, wipe);
     } catch {
       unread = true;
     }
@@ -448,13 +453,14 @@ export function createStore({ config, onChange, onStatus }) {
       const salt = newSalt();
       const base = { ...cache.base, rev: Math.max(cache.base.rev ?? 0, cache.seen) + 1 };
       const bytes = await seal(base, await deriveKey(passphrase, salt, ITERATIONS), salt, ITERATIONS);
-      const version = await writeFile(config(), bytes, cache.version);
+      const version = await rekeyFile(config(), bytes, cache.version);
       Object.assign(cache, { base, bytes, version, seen: base.rev });
       cachedKey = null;
       keyId = "";
       await saveCopy();
     },
-    // Drops everything this device holds; a sync still in flight is discarded when it returns.
+    // Drops everything this device holds; a sync still in flight is discarded when it returns. Resolves false
+    // when the copy in IndexedDB could not be removed yet.
     reset() {
       clearTimeout(timer);
       resets++;
@@ -466,13 +472,16 @@ export function createStore({ config, onChange, onStatus }) {
       keyId = "";
       write(local, PENDING_KEY, null);
       written = null;
+      const held = useIdb || read(local, HELD_KEY) === "1";
       write(local, HELD_KEY, null);
+      write(local, WIPE_KEY, "1");
       saving = saving
         .then(async () => {
-          await idb.remove(COPY_KEY);
+          const removed = await idb.remove(COPY_KEY);
+          if (removed) write(local, WIPE_KEY, null);
           write(local, LOCAL_COPY_KEY, null);
           write(local, CHANGED_KEY, String(Math.random()));
-          return true;
+          return removed || !held;
         })
         .catch(() => false);
       onChange();

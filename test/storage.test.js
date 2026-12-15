@@ -25,11 +25,12 @@ beforeEach(() => {
 async function fakeServer() {
   const env = { DB: fakeD1(), GOOGLE_CLIENT_ID: "test", ALLOWED_ORIGINS: "" };
   globalThis.fetch = (url, init) => worker.fetch(new Request(url, init), env);
+  const freshen = () => env.DB.sql.prepare("UPDATE sessions SET created_at = ?").run(Date.now());
   const token = "token-g1";
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
   env.DB.sql.prepare("INSERT INTO users VALUES ('u1', 'g1', 0)").run();
   env.DB.sql.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, 'u1', ?)").run([...digest].map((b) => b.toString(16).padStart(2, "0")).join(""), Date.now() + 86_400_000);
-  return { env, account: () => ({ mode: "account", target: "account:g1", ready: true, session: token, passphrase: "pass words here" }) };
+  return { env, freshen, account: () => ({ mode: "account", target: "account:g1", ready: true, session: token, passphrase: "pass words here" }) };
 }
 
 test("without sync, edits are folded into a compressed copy in IndexedDB that survives a reload", async () => {
@@ -245,7 +246,7 @@ test("an older file the server hands back does not replace what the device holds
 });
 
 test("a new passphrase seals the file again, and the old one no longer opens it", async () => {
-  const { account } = await fakeServer();
+  const { account, freshen } = await fakeServer();
   let passphrase = "pass words here";
   const config = () => ({ ...account(), passphrase });
   const store = open(config);
@@ -253,6 +254,8 @@ test("a new passphrase seals the file again, and the old one no longer opens it"
   store.commit({ t: "habit", habit });
   await store.sync();
   await assert.rejects(store.rekey("short"), { code: "errWeakPassphrase" });
+  await assert.rejects(store.rekey("another long phrase"), { code: "errFreshSignIn" });
+  freshen();
   await store.rekey("another long phrase");
   assert.equal(await store.opens(), false);
   passphrase = "another long phrase";
@@ -280,4 +283,22 @@ test("a copy the server kept from before a save opens with the passphrase", asyn
   const old = await store.read(new Uint8Array(kept.envelope));
   assert.deepEqual(old.habits.map((h) => h.id), ["h"]);
   assert.equal(store.hasFile(), true);
+});
+
+test("a copy sign-out could not remove is never shown again, and goes once it can be removed", async () => {
+  const store = open();
+  store.commit({ t: "habit", habit });
+  await store.sync();
+  idb.fail.writes = true;
+  assert.equal(await store.reset(), false);
+  assert.ok(idb.data.has("synced"));
+  const blocked = open();
+  await blocked.ready();
+  assert.deepEqual(blocked.data().habits, []);
+  idb.fail.writes = false;
+  const next = open();
+  await next.ready();
+  assert.deepEqual(next.data().habits, []);
+  assert.equal(idb.data.has("synced"), false);
+  assert.equal(localStorage.getItem("ht.wipe"), null);
 });

@@ -2,6 +2,14 @@
 
 Versions follow [semantic versioning](https://semver.org): a major version for changes that older devices or exported files can't follow, a minor one for new features, a patch for fixes.
 
+## 1.1.1 — 2026-12-15
+
+Security:
+
+- Changing the passphrase needs a fresh sign-in, and deletes the earlier copies and the recovery key the old one opened and signs the other devices out.
+- A copy the browser did not let the app remove at sign-out stays hidden and is removed the next time the app opens.
+- An action waiting for a fresh sign-in is dropped at sign-out, on switching accounts and after 5 minutes.
+
 ## 1.1.0 — 2026-12-14
 
 New: unit conversion; task priority, labels, linked habit and reminder time; reminders that name what is still open, with an evening check; changing the passphrase; restoring one of the earlier copies the server now keeps; undo for imports; avoid habits in Patterns, with the days behind each pattern shown; an offer to reload when a new version is ready.

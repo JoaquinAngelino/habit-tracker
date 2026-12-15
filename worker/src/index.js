@@ -52,6 +52,7 @@ const RATE_LIMITS = {
 const WRITE_LIMITS = {
   "PUT /vault": [60, 60_000],
   "PUT /recovery": [10, 3_600_000],
+  "POST /vault/rekey": [10, 3_600_000],
   "PUT /reminders": [60, 60_000],
 };
 const P256 = { name: "ECDSA", namedCurve: "P-256" };
@@ -452,6 +453,25 @@ async function writeVault(request, url, env, userId) {
   return current ? blob(current.envelope, current.version, 409) : json({ error: "The data changed since it was read" }, 409);
 }
 
+// The vault sealed again under another passphrase. Whatever the old one opens goes with it: earlier copies and
+// the recovery key; other sessions end too. Nothing is dropped when the write itself is refused.
+async function rekeyVault(request, url, env, session) {
+  requireFresh(session);
+  const { userId, hash } = session;
+  const version = versionFrom(request, url, "X-Version", "version");
+  const envelope = await readBody(request, MAX_ENVELOPE);
+  const next = newVersion();
+  const written = "EXISTS (SELECT 1 FROM vaults WHERE user_id = ?1 AND version = ?2)";
+  const [result] = await env.DB.batch([
+    env.DB.prepare("UPDATE vaults SET version = ?, envelope = ?, updated_at = ? WHERE user_id = ? AND version = ?").bind(next, envelope, Date.now(), userId, version),
+    env.DB.prepare(`DELETE FROM vault_history WHERE user_id = ?1 AND ${written}`).bind(userId, next),
+    env.DB.prepare(`DELETE FROM recovery WHERE user_id = ?1 AND ${written}`).bind(userId, next),
+    env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?1 AND token_hash != ?3 AND ${written}`).bind(userId, next, hash),
+  ]);
+  if (result.meta.changes !== 1) throw new HttpError(409, "The data changed since it was read");
+  return new Response(null, { status: 204, headers: { "X-Version": next } });
+}
+
 const countPasskeys = async (env, userId) => (await env.DB.prepare("SELECT COUNT(*) AS count FROM passkeys WHERE user_id = ?").bind(userId).first()).count;
 const hasGoogle = async (env, userId) => googleSub((await env.DB.prepare("SELECT google_sub FROM users WHERE id = ?").bind(userId).first()).google_sub) !== null;
 
@@ -701,6 +721,7 @@ const ROUTES = {
   },
   "GET /vault": (request, url, env, { userId }) => readVault(request, url, env, userId),
   "PUT /vault": (request, url, env, { userId }) => writeVault(request, url, env, userId),
+  "POST /vault/rekey": rekeyVault,
   "GET /vault/history": (request, url, env, { userId }) => listHistory(env, userId),
   "DELETE /account": (request, url, env, session) => (requireFresh(session), deleteAccount(env, session.userId)),
   "GET /links": (request, url, env, { userId }) => listLinks(env, userId),
