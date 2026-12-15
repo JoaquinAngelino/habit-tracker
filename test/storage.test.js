@@ -302,3 +302,39 @@ test("a copy sign-out could not remove is never shown again, and goes once it ca
   assert.equal(idb.data.has("synced"), false);
   assert.equal(localStorage.getItem("ht.wipe"), null);
 });
+
+test("signing out while the passphrase is being changed leaves nothing of the account", async () => {
+  for (const when of ["before", "after"]) {
+    idb.data.clear();
+    localStorage.map.clear();
+    const { account, freshen } = await fakeServer();
+    freshen();
+    let config = account;
+    const store = open(() => config());
+    // As the app does it: the session goes in the same step as the data.
+    const signOut = () => {
+      config = none;
+      return store.reset();
+    };
+    store.commit({ t: "habit", habit });
+    await store.sync();
+    const server = globalThis.fetch;
+    let sent = 0;
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).endsWith("/vault/rekey")) return server(url, init);
+      sent++;
+      const res = await server(url, init);
+      await signOut();
+      return res;
+    };
+    const change = store.rekey("another long phrase");
+    if (when === "before") {
+      signOut();
+      await assert.rejects(change, { code: "errNotSynced" });
+    } else await change;
+    await store.saved();
+    assert.equal(sent, when === "before" ? 0 : 1);
+    assert.deepEqual(store.data().habits, []);
+    assert.equal(idb.data.has("synced"), false);
+  }
+});

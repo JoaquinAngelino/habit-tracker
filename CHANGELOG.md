@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org): a major version for changes that older devices or exported files can't follow, a minor one for new features, a patch for fixes.
 
+## 1.1.2 — 2026-12-15
+
+Security: signing out while the passphrase is being changed, a copy restored or a recovery key used no longer leaves that account's data or passphrase on the device, and an Undo on screen goes with the account.
+
 ## 1.1.1 — 2026-12-15
 
 Security:

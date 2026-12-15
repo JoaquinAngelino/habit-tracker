@@ -70,7 +70,7 @@ let pending = [];
 const MAX_UNDOS = 5;
 let toasts = 0;
 
-function hideToast() {
+export function hideToast() {
   clearTimeout(toastTimer);
   pending = [];
   $("#toast")?.replaceChildren();

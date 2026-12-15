@@ -446,6 +446,8 @@ export function createStore({ config, onChange, onStatus }) {
     },
     // Seals the data file again under `passphrase`. Every other device has to be given it afterwards.
     async rekey(passphrase) {
+      const start = resets;
+      const cfg = config();
       await sync();
       if (state !== "synced" || !cache.bytes) throw Object.assign(new Error("Not synced"), { code: "errNotSynced" });
       if (passphrase.length < MIN_PASSPHRASE) throw Object.assign(new Error("Passphrase too short"), { code: "errWeakPassphrase" });
@@ -453,7 +455,10 @@ export function createStore({ config, onChange, onStatus }) {
       const salt = newSalt();
       const base = { ...cache.base, rev: Math.max(cache.base.rev ?? 0, cache.seen) + 1 };
       const bytes = await seal(base, await deriveKey(passphrase, salt, ITERATIONS), salt, ITERATIONS);
-      const version = await rekeyFile(config(), bytes, cache.version);
+      // Signed out, or reloaded for another tab's save, meanwhile: this copy is no longer the one to seal.
+      if (start !== resets) throw Object.assign(new Error("Not synced"), { code: "errNotSynced" });
+      const version = await rekeyFile(cfg, bytes, cache.version);
+      if (start !== resets) return;
       Object.assign(cache, { base, bytes, version, seen: base.rev });
       cachedKey = null;
       keyId = "";

@@ -1,4 +1,4 @@
-import { $, el, toast, confirmDialog } from "./ui.js";
+import { $, el, toast, hideToast, confirmDialog } from "./ui.js";
 import { uid, reminderTimes, periodOf, reminderPlan } from "./lib.js";
 import { sharedProgress } from "./insights.js";
 import { rangeFor, measure, pastRanges, metricsCsv, monthlyRates } from "./metrics.js";
@@ -272,6 +272,8 @@ function openAccount({ token, googleSub, email }, sub) {
   if (settings.sub && settings.sub !== sub) {
     if (googleSub && settings.sub === googleSub) store.rename(`account:${googleSub}`, `account:${sub}`);
     else {
+      holders++;
+      hideToast();
       // Another person's passphrase must not seal this account's data.
       saveSecret(PASS_KEY, "");
       $("#passphrase").value = "";
@@ -372,24 +374,33 @@ function repaintAccountOptions() {
   else paintAccountOptions();
 }
 
-const lockAccountOptions = () => document.querySelectorAll("#accountOptions :is(input, button), #recoveryBox :is(input, button)").forEach((node) => (node.disabled = true));
+const lockAccountOptions = () => document.querySelectorAll("#accountActions button, #accountOptions :is(input, button), #recoveryBox :is(input, button)").forEach((node) => (node.disabled = true));
+
+// Counts the times the device changed hands. What an action learned before one must not be kept after it.
+let holders = 0;
+function sameHolder() {
+  const at = holders;
+  return () => at === holders;
+}
 
 // Runs something from the account options, then repaints with what it said or how it failed.
 // Its controls wait meanwhile: a second change would be built on what the first has not saved yet.
 async function accountAction(action) {
   if (ui.busy) return;
+  const same = sameHolder();
   ui.busy = true;
   ui.accountNote = "";
   lockAccountOptions();
   try {
-    ui.accountNote = (await action()) ?? "";
+    const said = (await action(same)) ?? "";
+    if (same()) ui.accountNote = said;
   } catch (err) {
-    if (err.code === "errSignedOut") endSession();
-    if (err.code === "errFreshSignIn") {
+    if (same() && err.code === "errSignedOut") endSession();
+    if (same() && err.code === "errFreshSignIn") {
       ui.busy = false;
       return askFresh(() => accountAction(action));
     }
-    if (!dismissed(err)) ui.accountNote = err.name === "OperationError" ? t("errRecovery") : describe(err);
+    if (same() && !dismissed(err)) ui.accountNote = err.name === "OperationError" ? t("errRecovery") : describe(err);
   }
   ui.busy = false;
   paintSettings();
@@ -434,14 +445,14 @@ const TOGGLES = {
 
 // A sync with nothing new never decrypts, so the passphrase is checked against the data before it gets a key:
 // a mistyped one would replace the good key.
-async function makeRecovery() {
+async function makeRecovery(same) {
   await store.sync();
   if (ui.status.state !== "synced") return t("recoveryNeedsSync");
   if (!store.hasFile()) return t("recoveryNeedsSync");
   if (!(await store.opens())) return t("errPassphrase");
   const code = newRecoveryCode();
   await saveRecovery(secret(SESSION_KEY), await wrap(secret(PASS_KEY), code));
-  ui.recoveryCode = formatCode(code);
+  if (same()) ui.recoveryCode = formatCode(code);
 }
 
 // The server cannot say whether a key exists, so making one always asks.
@@ -475,7 +486,7 @@ function paintRecoveryCode() {
   );
 }
 
-async function useRecovery(code) {
+async function useRecovery(code, same) {
   let sealed;
   try {
     sealed = await readRecovery(secret(SESSION_KEY));
@@ -484,6 +495,7 @@ async function useRecovery(code) {
     throw err;
   }
   const passphrase = await unwrap(sealed, cleanCode(code));
+  if (!same()) return;
   $("#passphrase").value = passphrase;
   saveSecret(PASS_KEY, passphrase);
   ui.recovering = false;
@@ -590,8 +602,9 @@ function paintAccountOptions() {
 function passphraseChange() {
   const input = el("input", { type: "password", autocomplete: "new-password", placeholder: t("newPassphrase"), "aria-label": t("newPassphrase") });
   const change = () =>
-    accountAction(async () => {
+    accountAction(async (same) => {
       await store.rekey(input.value);
+      if (!same()) return;
       saveSecret(PASS_KEY, input.value);
       $("#passphrase").value = input.value;
       ui.rekeying = false;
@@ -604,8 +617,9 @@ function passphraseChange() {
   return el("div", {}, [el("div", { class: "row" }, [input, el("button", { type: "button", class: "btn", textContent: t("changePassphrase"), onclick: change })]), weak]);
 }
 
-async function loadHistory() {
-  ui.history = await listHistory(secret(SESSION_KEY));
+async function loadHistory(same) {
+  const history = await listHistory(secret(SESSION_KEY));
+  if (same()) ui.history = history;
 }
 
 // The copies the server kept from before later saves, each a way back from a change that went wrong.
@@ -618,7 +632,7 @@ function historyRows() {
       body: t("restoreCopyBody", { date: when(copy.savedAt) }),
       confirmLabel: t("restore"),
       cancelLabel: t("cancel"),
-      onConfirm: () => accountAction(() => restoreCopy(copy.version)),
+      onConfirm: () => accountAction((same) => restoreCopy(copy.version, same)),
     });
   return [
     el("p", { class: "hint", textContent: t("earlierCopiesHint") }),
@@ -627,11 +641,12 @@ function historyRows() {
 }
 
 // Like undoing an import: the data is emptied and filled with the copy, as edits that sync and can be undone.
-async function restoreCopy(version) {
+async function restoreCopy(version, same) {
   const { bytes } = await readHistory(secret(SESSION_KEY), version);
   const old = await store.read(bytes).catch((err) => {
     throw err.name === "OperationError" ? Object.assign(new Error("Wrong passphrase"), { code: "errPassphrase" }) : err;
   });
+  if (!same()) return;
   const before = structuredClone(data());
   const put = (copy) => {
     commitAll([{ t: "erase" }, { t: "import", data: copy }]);
@@ -647,7 +662,7 @@ function paintRecovery() {
   $("#recoveryBox").hidden = !inAccount();
   $("#recoveryBox").replaceChildren(
     ...(ui.recovering
-      ? [code, el("button", { type: "button", class: "btn", textContent: t("recover"), onclick: () => accountAction(() => useRecovery(code.value)) })]
+      ? [code, el("button", { type: "button", class: "btn", textContent: t("recover"), onclick: () => accountAction((same) => useRecovery(code.value, same)) })]
       : [textButton(t("forgot"), () => {
         ui.recovering = true;
         paintSettings();
@@ -675,6 +690,9 @@ async function signOutAccount({ discard = false } = {}) {
 
 // Leaves nothing of the account on this device: data, passphrase, email and sign-in.
 function clearDevice() {
+  holders++;
+  // An Undo still on offer would put this data back.
+  hideToast();
   ui.confirm = null;
   ui.fresh = null;
   store.reset().then((removed) => removed || toast(t("errWipe")));
@@ -764,7 +782,7 @@ export function paintSettings() {
   $("#accountActions").replaceChildren(
     ...(ui.confirm === "signOut"
       ? confirmButtons(t("signOutDiscard"), () => signOutAccount({ discard: true }), paintSettings)
-      : [el("button", { type: "button", class: "btn", textContent: t("signOut"), onclick: () => signOutAccount() })]),
+      : [el("button", { type: "button", class: "btn", textContent: t("signOut"), disabled: ui.busy, onclick: () => signOutAccount() })]),
   );
   paintDangerZone(signedIn);
   // Google's script loads only once someone looks at the sign-in, not on every visit.
