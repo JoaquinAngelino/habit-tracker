@@ -1,5 +1,5 @@
 // Kept equal to package.json's version by a test. A release reaches people only when this file's bytes change: raising this is what does it.
-const VERSION = "1.1.3";
+const VERSION = "1.1.4";
 const PREFIX = "habit-tracker";
 const SETTINGS = `${PREFIX}-settings`;
 // One cache per release, filled whole at install and served from first, so a page never mixes files of two releases.

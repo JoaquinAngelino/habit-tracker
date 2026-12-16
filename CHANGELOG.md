@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org): a major version for changes that older devices or exported files can't follow, a minor one for new features, a patch for fixes.
 
+## 1.1.4 — 2026-12-16
+
+Fixes: Today no longer runs off the side of the screen with long names, groups or tags, or while adding a tag. On narrow phones a habit's buttons sit under its text, and large amounts are shown whole.
+
 ## 1.1.3 — 2026-12-15
 
 Security: signing out or switching accounts in one tab now reaches the app's other open tabs, and an account action still running in any of them keeps nothing. Switching accounts also clears the recovery key and earlier copies shown for the one before.
