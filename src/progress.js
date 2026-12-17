@@ -972,7 +972,7 @@ function tagRow(tag, uses) {
     "aria-label": t("tagName"),
     "data-focus-key": `${tag.id}:tagName`,
     onkeydown: (e) => e.key === "Enter" && name.blur(),
-  }, (value) => store.commit({ t: "tag", tag: { ...tag, name: value } }, { quiet: true }));
+  }, (value) => store.commit({ t: "tag", tag: { ...tag, name: value } }, { typing: true }));
   // Undo puts the tag back on the days it was taken off.
   const remove = () => {
     const days = Object.entries(data().days ?? {}).filter(([, day]) => day.tags?.includes(tag.id)).map(([date, day]) => [date, day.tags]);

@@ -338,3 +338,158 @@ test("signing out while the passphrase is being changed leaves nothing of the ac
     assert.equal(idb.data.has("synced"), false);
   }
 });
+
+test("opening the app prepares the key, so the first edit does not wait for it", async (t) => {
+  const { account } = await fakeServer();
+  const first = open(account);
+  first.commit({ t: "habit", habit });
+  await first.sync();
+  await first.saved();
+
+  const derive = t.mock.method(crypto.subtle, "deriveKey");
+  const reloaded = open(account);
+  // Not even for the server's first answer.
+  const real = globalThis.fetch;
+  let release;
+  const answered = new Promise((resolve) => (release = resolve));
+  let asked;
+  const asking = new Promise((resolve) => (asked = resolve));
+  globalThis.fetch = async (...args) => {
+    asked();
+    await answered;
+    return real(...args);
+  };
+  const opening = reloaded.sync();
+  await asking;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(derive.mock.callCount(), 1);
+  release();
+  await opening;
+  globalThis.fetch = real;
+  reloaded.commit({ t: "log", date: "2026-11-24", id: "h", v: 1 });
+  await reloaded.sync();
+  assert.equal(reloaded.hasPending(), false);
+  assert.equal(derive.mock.callCount(), 1);
+});
+
+// Lets the next save reach the server and never answers it, as when the app is closed right after sending.
+async function closeAfterSending(store) {
+  const real = globalThis.fetch;
+  await new Promise((resolve) => {
+    globalThis.fetch = async (url, init = {}) => {
+      const res = await real(url, init);
+      if (init.method !== "PUT") return res;
+      resolve();
+      return new Promise(() => {});
+    };
+    store.sync();
+  });
+  globalThis.fetch = real;
+}
+
+// Runs `act` as another device of the account, with storage of its own.
+async function elsewhere(account, act) {
+  const [held, kept] = [new Map(idb.data), new Map(localStorage.map)];
+  idb.data.clear();
+  localStorage.map.clear();
+  const device = open(account);
+  await device.sync();
+  act(device);
+  await device.sync();
+  await device.saved();
+  const data = device.data();
+  for (const [map, was] of [[idb.data, held], [localStorage.map, kept]]) {
+    map.clear();
+    for (const [key, value] of was) map.set(key, value);
+  }
+  return data;
+}
+
+const log = (date, v) => ({ t: "log", date, id: "h", v });
+
+test("a save that arrived unheard is not sent again over what another device changed since", async () => {
+  const { account } = await fakeServer();
+  const phone = open(account);
+  phone.commit({ t: "habit", habit });
+  await phone.sync();
+  await phone.saved();
+  phone.commit(log("2026-11-24", 1));
+  await closeAfterSending(phone);
+  await elsewhere(account, (computer) => {
+    assert.deepEqual(computer.data().log, { "2026-11-24": { h: 1 } });
+    computer.commit(log("2026-11-24", 0));
+  });
+
+  const reopened = open(account);
+  await reopened.ready();
+  assert.equal(reopened.hasPending(), true);
+  reopened.commit(log("2026-11-25", 1));
+  await reopened.sync();
+  assert.deepEqual(reopened.data().log, { "2026-11-25": { h: 1 } });
+  assert.equal(reopened.hasPending(), false);
+  assert.equal(localStorage.getItem("ht.sent"), null);
+  assert.deepEqual((await elsewhere(account, () => {})).log, { "2026-11-25": { h: 1 } });
+});
+
+test("a save that never arrived is sent again, however often it failed", async () => {
+  const { account } = await fakeServer();
+  const phone = open(account);
+  phone.commit({ t: "habit", habit });
+  await phone.sync();
+  phone.commit(log("2026-11-24", 1));
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new TypeError("offline");
+  };
+  for (let i = 0; i < 8; i++) await phone.sync();
+  globalThis.fetch = real;
+  assert.equal(JSON.parse(localStorage.getItem("ht.sent")).length, 1);
+  await phone.sync();
+  assert.equal(phone.hasPending(), false);
+  assert.deepEqual((await elsewhere(account, () => {})).log, { "2026-11-24": { h: 1 } });
+});
+
+test("a first save that arrived unheard does not merge the device's data in again", async () => {
+  const { account } = await fakeServer();
+  const local = open();
+  local.commit({ t: "habit", habit });
+  await local.sync();
+  await local.saved();
+  const phone = open(account);
+  await closeAfterSending(phone);
+  await phone.saved();
+  await elsewhere(account, (computer) => computer.commit({ t: "delHabit", id: "h" }));
+  const reopened = open(account);
+  await reopened.sync();
+  assert.deepEqual(reopened.data().habits, []);
+});
+
+test("signing out forgets saves not yet confirmed", async () => {
+  const { account } = await fakeServer();
+  const phone = open(account);
+  phone.commit({ t: "habit", habit });
+  await closeAfterSending(phone);
+  assert.notEqual(localStorage.getItem("ht.sent"), null);
+  await phone.reset();
+  assert.equal(localStorage.getItem("ht.sent"), null);
+});
+
+test("a key that could not be derived is tried again by the next sync", async (t) => {
+  const { account } = await fakeServer();
+  const first = open(account);
+  first.commit({ t: "habit", habit });
+  await first.sync();
+  await first.saved();
+
+  const store = open(account);
+  await store.ready();
+  store.commit(log("2026-11-24", 1));
+  const derive = t.mock.method(crypto.subtle, "deriveKey", async () => {
+    throw new DOMException("failed", "OperationError");
+  });
+  await store.sync();
+  assert.equal(store.hasPending(), true);
+  derive.mock.restore();
+  await store.sync();
+  assert.equal(store.hasPending(), false);
+});

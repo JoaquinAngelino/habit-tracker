@@ -930,6 +930,12 @@ export function applyOp(data, op) {
   return data;
 }
 
+// Whether two sets of data hold the same, whatever order their keys were added in.
+export function sameData(a, b) {
+  const sorted = (key, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v);
+  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
+}
+
 export const replay = (base, ops) => ops.reduce(applyOp, structuredClone(base));
 
 const LISTS = ["habits", "goals", "tasks", "breaks", "tags"];

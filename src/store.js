@@ -1,4 +1,4 @@
-import { emptyData, normalize, replay, queue, applyOp, asPatch, compact, merge, hasData } from "./lib.js";
+import { emptyData, normalize, replay, queue, applyOp, asPatch, compact, merge, hasData, sameData, uid } from "./lib.js";
 import { deriveKey, seal, unseal, readEnvelope, newSalt, packJson, unpackJson, toB64, fromB64, ITERATIONS, SEALED_FORMAT } from "./crypto.js";
 import * as idb from "./idb.js";
 import { readFile, writeFile, rekeyFile } from "./server.js";
@@ -9,14 +9,16 @@ const COPY_KEY = "synced";
 const LOCAL_COPY_KEY = "ht.cache.v1";
 // Unsynced edits stay in localStorage, which saves synchronously on every edit.
 const PENDING_KEY = "ht.pending.v1";
+// Saves sent and not yet confirmed, as { id, ops }: the app may close after one arrives and before it hears so.
+const SENT_KEY = "ht.sent";
 // Touched on every save to IndexedDB, which other tabs cannot observe, so they know to reload.
 const CHANGED_KEY = "ht.changed";
 // Set once IndexedDB has held the copy, so a visit where it cannot be opened knows there is one it cannot see.
 const HELD_KEY = "ht.idb";
 // Set from sign-out until the copy in IndexedDB is gone, so one that could not be removed is never shown again.
 const WIPE_KEY = "ht.wipe";
-// Batch edits: each save is a server request.
-const SAVE_DELAY = 30_000;
+// Batches quick edits, yet short enough to save before the app is closed.
+const SAVE_DELAY = 2_000;
 // Phones hide and show the app often; checking on every return would burn server requests.
 const REFRESH_AFTER = 120_000;
 // Edits made with sync off, after syncing, wait to be replayed onto that target; past this many, those a later
@@ -24,6 +26,9 @@ const REFRESH_AFTER = 120_000;
 const MAX_DETACHED_EDITS = 2_000;
 // The server refuses a larger file.
 const MAX_BYTES = 1_000_000;
+// IDs of the latest saves, kept in the synced file so a device can tell that one of its own arrived.
+const MAX_SAVE_IDS = 100;
+const MAX_SENT = 5;
 const RETRY_FIRST = 30_000;
 const RETRY_MAX = 900_000;
 const MIN_PASSPHRASE = 8;
@@ -96,6 +101,26 @@ async function loadCopy(usable, wiped) {
   return null;
 }
 
+function loadSent() {
+  const saved = parse(read(local, SENT_KEY));
+  return Array.isArray(saved) ? saved : [];
+}
+
+// Gives the ID to save `ops` under. A retry of the same edits keeps its ID, as the first try may have arrived.
+function noteSent(ops) {
+  const sent = loadSent();
+  const last = sent.at(-1);
+  if (last && JSON.stringify(last.ops) === JSON.stringify(ops)) return last.id;
+  const id = uid();
+  write(local, SENT_KEY, JSON.stringify([...sent, { id, ops }].slice(-MAX_SENT)));
+  return id;
+}
+
+function forgetSent(ids) {
+  const left = loadSent().filter((save) => !ids.includes(save.id));
+  write(local, SENT_KEY, left.length ? JSON.stringify(left) : null);
+}
+
 const keyOf = (op) => JSON.stringify(op);
 function without(ops, gone) {
   const keys = new Set(gone.map(keyOf));
@@ -114,6 +139,9 @@ export function createStore({ config, onChange, onStatus }) {
   let cachedKey = null;
   let keyId = "";
   let timer = 0;
+  let typing = false;
+  // Whether an edit was made without a re-render.
+  let unpainted = false;
   let running = null;
   let resyncQueued = false;
   let state = "off";
@@ -224,10 +252,20 @@ export function createStore({ config, onChange, onStatus }) {
   async function keyFor(cfg, salt, iterations) {
     const id = `${cfg.passphrase}\n${salt}\n${iterations}`;
     if (keyId !== id) {
-      cachedKey = await deriveKey(cfg.passphrase, salt, iterations);
       keyId = id;
+      cachedKey = deriveKey(cfg.passphrase, salt, iterations).catch((err) => {
+        // Not kept, so the next sync tries again.
+        if (keyId === id) keyId = "";
+        throw err;
+      });
     }
     return cachedKey;
+  }
+
+  // Deriving the key is slow, so it is done before the first edit needs it: the app may be closed right after one.
+  async function warmKey(cfg) {
+    const envelope = readEnvelope(cache.bytes);
+    await keyFor(cfg, envelope.salt, envelope.iterations);
   }
 
   function report(next, err) {
@@ -238,6 +276,12 @@ export function createStore({ config, onChange, onStatus }) {
   function synced() {
     checkedAt = Date.now();
     report(cache.pending.length ? "local" : "synced");
+  }
+
+  function scheduleSave() {
+    typing = false;
+    clearTimeout(timer);
+    timer = setTimeout(sync, SAVE_DELAY);
   }
 
   // Resolves once the local edits made so far have been pushed, or the attempt failed.
@@ -290,6 +334,7 @@ export function createStore({ config, onChange, onStatus }) {
     if (cache.owner && cache.owner !== cfg.target) {
       cache = { ...emptyCopy(), pending: [] };
       savePending();
+      write(local, SENT_KEY, null);
       setView(replay(cache.base, []));
       onChange();
     }
@@ -315,7 +360,9 @@ export function createStore({ config, onChange, onStatus }) {
     try {
       const held = cache.bytes ? { version: cache.version, bytes: cache.bytes } : null;
       // Edits on top of a copy already held go straight to the write; a conflict hands back the newer data.
-      let remote = held && cache.pending.length ? held : await readFile(cfg, held);
+      if (held) warmKey(cfg).catch(() => {});
+      const edited = cache.pending.length > 0 && !sameData(view, cache.base);
+      let remote = held && edited ? held : await readFile(cfg, held);
       if (held && remote === held && !cache.pending.length && !cache.merging) return synced();
       let ownCopy = remote === held && !cache.merging;
       for (let attempt = 0; ; attempt++) {
@@ -329,15 +376,23 @@ export function createStore({ config, onChange, onStatus }) {
         // A file older than one already seen was put back by the server: what this device holds goes on top of
         // it, so nothing saved since is lost.
         const rolledBack = Boolean(remoteData) && rev < cache.seen;
-        const base = !remoteData ? cache.base : cache.merging || rolledBack ? merge(remoteData, cache.base) : remoteData;
+        const arrived = loadSent().filter((save) => remoteData?.saves?.includes(save.id));
+        // A save that arrived carried the merge with it.
+        const merging = cache.merging && !arrived.length;
+        const base = !remoteData ? cache.base : merging || rolledBack ? merge(remoteData, cache.base) : remoteData;
         const sent = cache.pending;
-        let next = replay(base, sent);
+        // Edits that arrived already are not replayed: another device may have changed the same things since.
+        const fresh = without(sent, arrived.flatMap((save) => save.ops));
+        const done = arrived.map((save) => save.id);
+        let next = replay(base, fresh);
         let version = remote?.version ?? null;
         let bytes = remote?.bytes ?? null;
-        if (sent.length || ((cache.merging || rolledBack) && remoteData) || (!remote && hasData(next))) {
+        if ((fresh.length && !sameData(next, base)) || ((merging || rolledBack) && remoteData) || (!remote && hasData(next))) {
           // The first save fixes the passphrase for good, so a weak one is refused before it happens.
           if (!remote && cfg.passphrase.length < MIN_PASSPHRASE) throw Object.assign(new Error("Passphrase too short"), { code: "errWeakPassphrase" });
-          next = { ...next, rev: Math.max(rev, cache.seen) + 1 };
+          const id = noteSent(sent);
+          done.push(id);
+          next = { ...next, rev: Math.max(rev, cache.seen) + 1, saves: [...(next.saves ?? []).filter((x) => x !== id), id].slice(-MAX_SAVE_IDS) };
           // A file keeps its format, since a device still on an older version of the app has to open it.
           bytes = await seal(next, key, salt, iterations, envelope && envelope.v !== SEALED_FORMAT ? 3 : SEALED_FORMAT);
           if (bytes.length > MAX_BYTES) throw Object.assign(new Error("Data file too large"), { code: "errTooLarge" });
@@ -361,8 +416,13 @@ export function createStore({ config, onChange, onStatus }) {
         Object.assign(cache, { base: next, version, bytes, merging: false, partial: cache.partial && !remoteData, seen: Math.max(cache.seen, next.rev ?? 0) });
         setView(replay(next, without(cache.pending, sent)), { same: ownCopy });
         // Pushed edits leave the list only once the copy holding them is saved.
-        if ((await saveCopy()) && start === resets) dropPending(sent);
-        onChange();
+        if ((await saveCopy()) && start === resets) {
+          dropPending(sent);
+          forgetSent(done);
+        }
+        // A repaint closes a list being picked from, so a save that brought nothing new does without.
+        if (!ownCopy || unpainted) onChange();
+        unpainted = false;
         retryIn = RETRY_FIRST;
         return synced();
       }
@@ -399,8 +459,9 @@ export function createStore({ config, onChange, onStatus }) {
     edits: () => edits,
     // Changes whenever anything that habit's stats read may have changed.
     revision: (habitId) => `${generation}:${touched.get(habitId) ?? 0}`,
-    // `quiet` skips the re-render, for fields still being typed in.
-    commit(edit, { quiet = false } = {}) {
+    // `quiet` skips the re-render. `typing`, for a field still being typed in, also holds the save until
+    // `settle`; with `quiet: false`, for a new item whose name comes next, it only holds the save.
+    commit(edit, { typing: unfinished = false, quiet = unfinished } = {}) {
       const op = asPatch(view, edit);
       catchUp();
       cache.pending = queue(cache.pending, op);
@@ -409,10 +470,17 @@ export function createStore({ config, onChange, onStatus }) {
       touch(op);
       // An edit list too big for the browser to keep would be lost on the next reload.
       if (!savePending() && local) onStatus("error", { code: "errStorage" });
+      unpainted = quiet;
       if (!quiet) onChange();
       if (state !== "error" && state !== "syncing") report("local");
-      clearTimeout(timer);
-      timer = setTimeout(sync, SAVE_DELAY);
+      if (unfinished) {
+        typing = true;
+        clearTimeout(timer);
+      } else scheduleSave();
+    },
+    // The field being typed in was left, so what it holds is final.
+    settle() {
+      if (typing) scheduleSave();
     },
     sync,
     refresh(now = Date.now()) {
@@ -476,6 +544,7 @@ export function createStore({ config, onChange, onStatus }) {
     // when the copy in IndexedDB could not be removed yet.
     reset() {
       clearTimeout(timer);
+      typing = false;
       resets++;
       // A reload now would read the copy before it is removed.
       stale = false;
@@ -484,6 +553,7 @@ export function createStore({ config, onChange, onStatus }) {
       cachedKey = null;
       keyId = "";
       write(local, PENDING_KEY, null);
+      write(local, SENT_KEY, null);
       written = null;
       const held = useIdb || read(local, HELD_KEY) === "1";
       write(local, HELD_KEY, null);

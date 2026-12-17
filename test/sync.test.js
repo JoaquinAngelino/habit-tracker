@@ -271,14 +271,14 @@ test("a save refused because the data changed is retried on top of the newer dat
   assert.deepEqual(Object.keys(b.store.data().log).sort(), ["2026-11-23", "2026-11-24"]);
 });
 
-test("edits save on their own 30 seconds after the last one", async (t) => {
+test("edits save on their own 2 seconds after the last one", async (t) => {
   const server = await fakeServer();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const a = accountDevice(await server.sessionFor("g1"));
   a.store.commit({ t: "habit", habit });
-  t.mock.timers.tick(29_000);
+  t.mock.timers.tick(1_900);
   assert.equal(a.passes(), 0);
-  t.mock.timers.tick(1_000);
+  t.mock.timers.tick(100);
   await a.store.sync();
   assert.equal(a.store.hasPending(), false);
   assert.equal(server.env.DB.sql.prepare("SELECT COUNT(*) AS n FROM vaults").get().n, 1);
@@ -371,4 +371,112 @@ test("a sync that only pushes this device's edits keeps each habit's revision, a
   await a.store.sync();
   assert.notEqual(a.store.revision("o"), before);
   assert.equal(a.store.data().log["2026-11-25"].o, 1);
+});
+
+// Records the method of every request, and whether it may outlive the page.
+function watchRequests() {
+  const real = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = (url, init = {}) => {
+    seen.push([init.method ?? "GET", Boolean(init.keepalive)]);
+    return real(url, init);
+  };
+  return { seen, restore: () => (globalThis.fetch = real) };
+}
+
+test("text being typed is kept on the device and saves only once its field is left", async (t) => {
+  const server = await fakeServer();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = accountDevice(await server.sessionFor("g1"));
+  await a.store.ready();
+  const type = (v) => a.store.commit({ t: "note", date: "2026-11-24", id: "h", v }, { typing: true });
+  // A value set just before waits with the text, so half a word is never sent along.
+  a.store.commit({ t: "habit", habit });
+  type("Go");
+  t.mock.timers.tick(60_000);
+  assert.equal(a.passes(), 0);
+  assert.equal(a.store.hasPending(), true);
+  type("Good");
+  a.store.settle();
+  t.mock.timers.tick(1_900);
+  assert.equal(a.passes(), 0);
+  t.mock.timers.tick(100);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(a.passes(), 1);
+  await a.store.sync();
+  assert.equal(a.store.hasPending(), false);
+  const passes = a.passes();
+  a.store.settle();
+  t.mock.timers.tick(60_000);
+  assert.equal(a.passes(), passes);
+});
+
+test("edits that end where they began are dropped without a write", async () => {
+  const server = await fakeServer();
+  const a = accountDevice(await server.sessionFor("g1"));
+  const log = (id, v) => a.store.commit({ t: "log", date: "2026-11-24", id, v });
+  a.store.commit({ t: "habit", habit });
+  a.store.commit({ t: "habit", habit: { ...habit, id: "o" } });
+  log("h", 1);
+  log("o", 1);
+  await a.store.sync();
+  const { seen, restore } = watchRequests();
+  log("h", 0);
+  log("h", 1);
+  log("o", 0);
+  log("h", 2);
+  log("o", 1);
+  log("h", 1);
+  await a.store.sync();
+  assert.deepEqual(seen.map(([method]) => method), ["GET"]);
+  assert.deepEqual([a.store.hasPending(), a.statuses.at(-1)], [false, "synced"]);
+  restore();
+});
+
+test("a small save may outlive the page, and one too large for that is sent as usual", async () => {
+  const server = await fakeServer();
+  const a = accountDevice(await server.sessionFor("g1"));
+  const { seen, restore } = watchRequests();
+  a.store.commit({ t: "habit", habit });
+  await a.store.sync();
+  // Random, so it does not compress away.
+  const noise = Array.from({ length: 80 }, () => Buffer.from(crypto.getRandomValues(new Uint8Array(1000))).toString("base64")).join("");
+  a.store.commit({ t: "task", task: { id: "t", title: noise, kind: "do", due: "", done: "", created: "2026-11-25" } });
+  await a.store.sync();
+  assert.deepEqual(seen.filter(([method]) => method === "PUT"), [["PUT", true], ["PUT", false]]);
+  assert.equal(a.statuses.at(-1), "synced");
+  restore();
+});
+
+test("saving this device's own edits repaints nothing, unless typed text was not painted yet", async () => {
+  const server = await fakeServer();
+  const a = accountDevice(await server.sessionFor("g1"));
+  a.store.commit({ t: "habit", habit });
+  await a.store.sync();
+  a.store.commit({ t: "log", date: "2026-11-24", id: "h", v: 1 });
+  const before = a.renders();
+  await a.store.sync();
+  assert.equal(a.renders(), before);
+  a.store.commit({ t: "note", date: "2026-11-24", id: "h", v: "Good" }, { typing: true });
+  assert.equal(a.renders(), before);
+  await a.store.sync();
+  assert.equal(a.renders(), before + 1);
+});
+
+test("a new item shows at once but waits for its name before it saves", async (t) => {
+  const server = await fakeServer();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = accountDevice(await server.sessionFor("g1"));
+  await a.store.ready();
+  const before = a.renders();
+  a.store.commit({ t: "task", task: { id: "t", title: "", kind: "do", due: "", done: "", created: "2026-11-25" } }, { typing: true, quiet: false });
+  assert.equal(a.renders(), before + 1);
+  t.mock.timers.tick(60_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(a.passes(), 0);
+  a.store.settle();
+  t.mock.timers.tick(2_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(a.passes(), 1);
+  await a.store.sync();
 });

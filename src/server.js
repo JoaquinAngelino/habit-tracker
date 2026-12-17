@@ -83,10 +83,15 @@ export async function rekeyFile(cfg, bytes, version) {
   return res.headers.get("X-Version");
 }
 
+// Browsers refuse keepalive requests with larger bodies.
+const KEEPALIVE_MAX = 60_000;
+
 export async function writeFile(cfg, bytes, version) {
   const res = await fetch(`${API}/vault`, {
     method: "PUT",
     cache: "no-store",
+    // Lets a save finish after the app is closed.
+    keepalive: bytes.length <= KEEPALIVE_MAX,
     headers: { ...auth(cfg.session), "Content-Type": "application/octet-stream", "X-Version": version ?? "0" },
     body: bytes,
   });

@@ -75,7 +75,7 @@ function stepRows(task) {
 function addStep(task) {
   const id = uid();
   ui.focus = `${id}:title`;
-  store.commit({ t: "step", task: task.id, step: { id, title: "", done: false } });
+  store.commit({ t: "step", task: task.id, step: { id, title: "", done: false } }, { typing: true, quiet: false });
 }
 
 function dueMark(task) {
@@ -128,7 +128,7 @@ function taskRow(task, at = 0, list = [task]) {
     placeholder: t("taskPlaceholder"),
     "aria-label": t("taskName"),
     "data-focus-key": `${task.id}:title`,
-    oninput: () => patchTask(task.id, { title: title.value }, { quiet: true }),
+    oninput: () => patchTask(task.id, { title: title.value }, { typing: true }),
     onkeydown: (e) => e.key === "Enter" && title.blur(),
   });
   const kind = el(
@@ -269,7 +269,7 @@ function addTask() {
   const task = { id: uid(), title: "", kind: KINDS.includes(ui.taskFilter) ? ui.taskFilter : "do", due: "", done: "", created: today() };
   if (ui.taskFilter.startsWith("#")) task.labels = [ui.taskFilter.slice(1)];
   ui.focus = `${task.id}:title`;
-  store.commit({ t: "task", task });
+  store.commit({ t: "task", task }, { typing: true, quiet: false });
 }
 
 export function tasksView() {

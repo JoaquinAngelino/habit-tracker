@@ -44,6 +44,12 @@ document.addEventListener("change", (e) => {
   if (e.target.tagName === "SELECT") pressAt = 0;
 }, true);
 
+// A repaint can swap the field being typed in, and the new one then fires no change event when left.
+for (const type of ["change", "focusout"]) {
+  // Focus also leaves the button that adds an item, before its name is typed.
+  document.addEventListener(type, (e) => e.target.matches?.("input, textarea, select") && store.settle());
+}
+
 const TYPED = new Set(["text", "search", "number", "date", "time", "email", "url", "tel", "password"]);
 const typedValue = (node) => (node?.tagName === "TEXTAREA" || (node?.tagName === "INPUT" && TYPED.has(node.type)) ? node.value : null);
 

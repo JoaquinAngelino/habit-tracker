@@ -168,7 +168,7 @@ function measureFields(habit, patch, get = () => habit) {
       placeholder: t("measureName"),
       "aria-label": t("measureName"),
       "data-focus-key": `${habit.id}:measure:${m.id}`,
-    }, (value) => change(m, "name", value, { quiet: true }));
+    }, (value) => change(m, "name", value, { typing: true }));
     const unit = liveInput({
       class: "num-input",
       value: m.unit,
@@ -176,7 +176,7 @@ function measureFields(habit, patch, get = () => habit) {
       placeholder: t("unitPlaceholder"),
       "aria-label": t("measureUnit", { name: measureLabel(habit, m).name }),
       "data-focus-key": `${habit.id}:measureUnit:${m.id}`,
-    }, (value) => change(m, "unit", value, { quiet: true }));
+    }, (value) => change(m, "unit", value, { typing: true }));
     return el("div", { class: "measure-row" }, [
       name,
       unit,
@@ -392,7 +392,7 @@ function unitInput(habit, patch) {
     placeholder: t("unitPlaceholder"),
     "aria-label": t("unit"),
     "data-focus-key": `${habit.id}:unit`,
-    oninput: () => patch({ unit: unit.value }, { quiet: true }),
+    oninput: () => patch({ unit: unit.value }, { typing: true }),
     onchange: () => unitChanged(habit, unit.value.trim()),
   });
   return unit;
@@ -430,7 +430,7 @@ function moreOptions(habit, { patch, patchRule, get }) {
     value: habit.group ?? "",
     placeholder: t("groupPlaceholder"),
     "data-focus-key": `${habit.id}:group`,
-  }, (value) => patch({ group: value }, { quiet: true }));
+  }, (value) => patch({ group: value }, { typing: true }));
   // `list` is read-only as a property.
   group.setAttribute("list", "groups");
   const fields = [labelled(t("since"), start), labelled(t("group"), group), alsoInField(habit, patch)];
@@ -494,7 +494,7 @@ function habitEditor(habit, { patch, patchRule, get, onName, draft = false }) {
     "aria-describedby": showError ? errorId : null,
     "data-focus-key": `${habit.id}:name`,
     oninput: () => {
-      patch({ name: name.value }, { quiet: true });
+      patch({ name: name.value }, { typing: true });
       onName?.(name.value);
     },
     onkeydown: (e) => e.key === "Enter" && (draft ? addDraft() : name.blur()),
@@ -640,7 +640,7 @@ function draftRow(habit) {
   const patch = (p, opts) => {
     ui.draft = { ...ui.draft, ...p };
     if (p.name?.trim()) ui.draftError = false;
-    if (!opts?.quiet) render();
+    if (!opts?.typing) render();
   };
   return el("article", { class: "item is-open is-draft", "data-id": habit.id }, [
     el("h3", { class: "item-title draft-title", textContent: t("newHabit") }),

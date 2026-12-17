@@ -205,7 +205,7 @@ function noteField(habit, day) {
     placeholder: t("notePlaceholder"),
     "aria-label": t("noteFor", { name: habitName(habit) }),
     "data-focus-key": noteKey(habit),
-    oninput: () => save(input.value, { quiet: true }),
+    oninput: () => save(input.value, { typing: true }),
     onchange: () => {
       if (input.value.trim()) return;
       ui.noteOpen = null;
@@ -526,7 +526,7 @@ function dayLane(day) {
     placeholder: t("dayNotePlaceholder"),
     "aria-label": t("dayNote"),
     "data-focus-key": "day:note",
-    oninput: () => set({ note: text.value }, { quiet: true }),
+    oninput: () => set({ note: text.value }, { typing: true }),
     onkeydown: (e) => e.key === "Enter" && text.blur(),
   });
   const event = el("input", {
@@ -536,7 +536,7 @@ function dayLane(day) {
     placeholder: t("eventPlaceholder"),
     "aria-label": t("dayEvent"),
     "data-focus-key": "day:event",
-    oninput: () => set({ event: event.value }, { quiet: true }),
+    oninput: () => set({ event: event.value }, { typing: true }),
     onchange: () => render(),
     onkeydown: (e) => e.key === "Enter" && event.blur(),
   });
