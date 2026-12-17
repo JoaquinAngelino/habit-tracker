@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org): a major version for changes that older devices or exported files can't follow, a minor one for new features, a patch for fixes.
 
+## 1.1.5 — 2026-12-17
+
+Fixed: edits made just before closing the app could stay on that device until it was opened there again. They now save 2 seconds after the last one instead of 30, and a save already sent can finish after the app closes. A device closed before hearing that its save arrived no longer sends it again over newer changes from another device. Text, and a new task or step, saves once its field is left, not while it is typed, and edits that change nothing are not sent.
+
 ## 1.1.4 — 2026-12-16
 
 Fixes: Today no longer runs off the side of the screen with long names, groups or tags, or while adding a tag. On narrow phones a habit's buttons sit under its text, and large amounts are shown whole.
