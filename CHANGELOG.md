@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org): a major version for changes that older devices or exported files can't follow, a minor one for new features, a patch for fixes.
 
+## 1.3.0 — 2026-12-17
+
+New: a bell at the top counts what needs you today: streaks that end today, shown from the evening on, limits passed, and overdue tasks. Each one opens its habit or task. The bell also shows the next reminder and turns reminders on or off.
+
 ## 1.2.0 — 2026-12-17
 
 New: tasks fold into one line each and open to edit, with their steps still there to check off. Habits open from anywhere on their row, and are moved from a Reorder button. Forms for habits, tasks, goals and breaks put each label above its field and line the fields up.
