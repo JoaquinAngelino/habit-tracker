@@ -9,6 +9,8 @@ const ICONS = {
   right: "M6 3l5 5-5 5",
   up: "M3 10l5-5 5 5",
   down: "M3 6l5 5 5-5",
+  moveUp: "M8 14V3M3.5 7.5L8 3l4.5 4.5",
+  moveDown: "M8 2v11M3.5 8.5L8 13l4.5-4.5",
 };
 const TOAST_MS = 6000;
 const TOAST_ACTION_MS = 10000;

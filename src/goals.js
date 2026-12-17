@@ -2,7 +2,7 @@ import { el, iconButton, mark } from "./ui.js";
 import { uid, isAmount, goalProgress, GOAL_UNITS, ALL_HABITS } from "./lib.js";
 import { periodGoal, shownRate } from "./metrics.js";
 import { t } from "./i18n.js";
-import { today, ui, store, data, habits, fmtDay, num, percent, habitName, unitOf, rememberAll, textButton, itemRow, undoable, factsOf, longDay, deltaMark, pillSelect, render } from "./shared.js";
+import { today, ui, store, data, habits, fmtDay, num, percent, habitName, unitOf, rememberAll, textButton, itemRow, undoable, factsOf, longDay, deltaMark, pillSelect, formField, render } from "./shared.js";
 
 function goalUnit(habit, count) {
   if (isAmount(habit)) return unitOf(habit) || t("unit_total");
@@ -85,14 +85,13 @@ export function goalForm(choices) {
   const kind = pillSelect(t("goalKind"), "goal:kind", draft.kind, GOAL_KINDS.map((k) => [k, t(`goalKind_${k}`)]), (v) => rerender({ kind: v }));
   const habitSelect = pillSelect(t("habit"), "goal:habit", draft.habitId, [...(total ? [] : [[ALL_HABITS, t("allHabits")]]), ...choices.map((h) => [h.id, habitName(h)])], (v) => rerender({ habitId: v }));
   const unit = pillSelect(t("goalEvery"), "goal:unit", draft.unit, GOAL_UNITS.map((u) => [u, t(`goalUnit_${u}`)]), (v) => rerender({ unit: v }));
-  const number = (field, label, attrs) => {
+  const number = (field, attrs) => {
     const input = el("input", {
       type: "number",
       class: "num-input",
       step: "any",
       inputMode: "decimal",
       value: draft[field],
-      "aria-label": label,
       "data-focus-key": `goal:${field}`,
       ...attrs,
       ...invalid(field),
@@ -104,7 +103,6 @@ export function goalForm(choices) {
     type: "date",
     value: draft.deadline,
     min: today(),
-    "aria-label": t("deadline"),
     "data-focus-key": "goal:deadline",
     ...invalid("deadline"),
     oninput: () => typed("deadline", deadline.value),
@@ -136,33 +134,26 @@ export function goalForm(choices) {
     render();
   };
   const targetField = () => {
-    const input = number("target", t("target"), { min: 1 });
+    const input = number("target", { min: 1 });
     const after = el("span", { class: "meta-label", textContent: goalUnit(habit, Number(input.value)) });
     input.addEventListener("input", () => {
       after.textContent = goalUnit(habit, Number(input.value));
     });
-    return el("span", { class: "meta-group" }, [input, after]);
+    return formField(t("target"), input, { after });
   };
   const fields = total
-    ? [
-      targetField(),
-      el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("by") }), deadline]),
-    ]
+    ? [targetField(), formField(t("deadline"), deadline)]
     : [
-      draft.kind === "rate" ? el("span", { class: "meta-group" }, [number("pct", t("targetRate"), { min: 1, max: 100 }), el("span", { class: "meta-label", textContent: "%" })]) : null,
-      unit,
+      draft.kind === "rate" ? formField(t("targetRate"), number("pct", { min: 1, max: 100 }), { after: "%" }) : null,
+      formField(t("goalEvery"), unit),
     ];
-  return el("div", { class: "item" }, [
-    el("div", { class: "item-meta" }, [
-      kind,
-      habitSelect,
-      ...fields,
-      el("span", { class: "meta-group" }, [
-        el("button", { type: "button", class: "btn", textContent: t("addGoal"), "data-focus-key": "goal:add", onclick: add }),
-        textButton(t("cancel"), cancel, { small: true, focusKey: "goal:cancel" }),
-      ]),
-    ]),
+  return el("div", { class: "item goal-form" }, [
+    el("div", { class: "form-grid" }, [formField(t("goalKind"), kind, { wide: true }), formField(t("habit"), habitSelect, { wide: true }), ...fields]),
     draft.error ? el("p", { class: "field-error", id: "goal-error", textContent: t(`goalError_${draft.error}`) }) : null,
+    el("div", { class: "editor-footer" }, [
+      el("button", { type: "button", class: "btn btn-primary", textContent: t("addGoal"), "data-focus-key": "goal:add", onclick: add }),
+      textButton(t("cancel"), cancel, { small: true, focusKey: "goal:cancel" }),
+    ]),
   ]);
 }
 

@@ -707,7 +707,7 @@ function statsRow(habit, open) {
   return itemRow({
     id: habit.id,
     tape: el("span", { class: `tape item-tape${s.current ? " is-done" : ""}`, title: habitStreakText(habit, s), textContent: t(`short_${s.unit}`, { count: s.current }) }),
-    body: [el("p", { class: "item-title", textContent: habitName(habit) }), el("p", { class: "item-marks" }, [mark(habitKind(habit)), textButton(t("share"), () => streakCard(habit), { small: true }), history])],
+    body: [el("p", { class: "item-title", textContent: habitName(habit) }), el("p", { class: "item-marks" }, [mark(habitKind(habit))]), el("p", { class: "item-links" }, [history, textButton(t("share"), () => streakCard(habit), { small: true })])],
     after: [
       el("dl", { class: "stats" }, [
         stat(t(habit.type === "avoid" ? "cleanLabel" : "streakLabel"), units(s.current, s.unit)),

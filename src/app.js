@@ -114,6 +114,11 @@ function render() {
       /* number and date inputs have no selection */
     }
   }
+  const opened = ui.reveal && document.querySelector(`[data-id="${CSS.escape(ui.reveal)}"]`);
+  ui.reveal = null;
+  // "nearest" would leave a form taller than the screen open at its middle.
+  const box = opened?.getBoundingClientRect();
+  if (box && (box.top < $(".topbar").offsetHeight || box.bottom > innerHeight)) opened.scrollIntoView({ block: "start" });
 }
 
 function changeLanguage(lang) {
@@ -159,7 +164,10 @@ initSettings();
 document.addEventListener("keydown", stepDays);
 window.addEventListener("hashchange", () => {
   ui.confirm = null;
-  if (currentView() !== "habits") ui.returnTo = null;
+  if (currentView() !== "habits") {
+    ui.returnTo = null;
+    ui.reorder = false;
+  }
   render();
   window.scrollTo(0, 0);
 });

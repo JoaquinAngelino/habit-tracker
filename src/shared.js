@@ -42,6 +42,11 @@ export const ui = {
   goalDraft: null,
   noteOpen: null,
   openHabit: null,
+  openTask: null,
+  // Whether the habits list shows the arrows that move them.
+  reorder: false,
+  // The item just opened, to bring into view once painted.
+  reveal: null,
   // Per habit, history shown or hidden by hand; otherwise it depends on how many habits there are.
   statsOpen: {},
   // Records already toasted this session, so redoing a log does not repeat one.
@@ -311,6 +316,36 @@ export function habitKind(habit) {
 
 export const labelled = (label, input, after = "", cls = "meta-group") =>
   el("label", { class: cls }, [el("span", { class: "meta-label", textContent: label }), input, after ? el("span", { class: "meta-label", textContent: after }) : null]);
+
+// A form field: the label above its control, with any unit or wording after it.
+export const formField = (label, control, { after = null, wide = false } = {}) =>
+  el("label", { class: `form-field${wide ? " is-wide" : ""}` }, [
+    el("span", { class: "form-label", textContent: label }),
+    el("span", { class: "form-control" }, [control, typeof after === "string" ? el("span", { class: "meta-label", textContent: after }) : after]),
+  ]);
+
+// The same for several controls under one label.
+export const formGroup = (label, children, cls = "") =>
+  el("div", { class: `form-field is-group ${cls}`.trim(), role: "group", "aria-label": label }, [el("span", { class: "form-label", textContent: label }), ...children]);
+
+export function editorSection(id, title, children) {
+  return el("div", { class: "editor-section", role: "group", "aria-labelledby": id }, [el("h3", { class: "section-label", id, textContent: title }), ...children]);
+}
+
+// The whole row opens and closes its editor. `title` is a node, so it can follow what is typed below it.
+export function rowToggle({ title, marks = [], open, controls, focusKey, onclick }) {
+  return el("button", {
+    type: "button",
+    class: "row-toggle",
+    "aria-expanded": String(open),
+    "aria-controls": open ? controls : null,
+    "data-focus-key": focusKey,
+    onclick,
+  }, [
+    el("span", { class: "row-text" }, [title, marks.length ? el("span", { class: "item-marks" }, marks) : null]),
+    icon(open ? "up" : "down"),
+  ]);
+}
 
 // A text field saved as it is typed, without a repaint until it is left.
 export function liveInput(props, save) {

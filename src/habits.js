@@ -1,7 +1,7 @@
 import { el, icon, iconButton, mark, lane, toast, confirmDialog } from "./ui.js";
 import { TYPES, addDays, uid, canSchedule, archiveOps, restoreOps, withRules, changesRules, asksRuleChoice, loggedBefore, hasPastRules, rulesSince, groupsOf, isTracked, canTrack, recountOps, validRatio, LIMIT_PERIODS, unitFactor, convertUnitOps } from "./lib.js";
 import { t } from "./i18n.js";
-import { TEMPLATES, today, ui, store, data, habits, formatter, fmtDay, num, habitName, unitOf, groupOf, weekdayName, textButton, commitAll, undoable, limitText, measureLabel, longDay, allGroups, pillSelect, habitKind, labelled, liveInput, currentView, render } from "./shared.js";
+import { TEMPLATES, today, ui, store, data, habits, formatter, fmtDay, num, habitName, unitOf, groupOf, weekdayName, textButton, commitAll, undoable, limitText, measureLabel, longDay, allGroups, pillSelect, habitKind, formField, formGroup, editorSection, rowToggle, liveInput, currentView, render } from "./shared.js";
 import { startRow, toggleRow } from "./today.js";
 
 const DEFAULT_TARGET = { check: 1, weekly: 3, monthly: 8, amount: 1, timer: 20, avoid: 1 };
@@ -41,6 +41,7 @@ export function addHabit(template) {
 export function startDraft(returnTo = null) {
   if (promptPending()) return;
   ui.draft = newHabit();
+  ui.reorder = false;
   ui.draftError = false;
   ui.returnTo = returnTo;
   ui.openHabit = null;
@@ -95,8 +96,8 @@ function scheduleFields(habit, patch) {
     Object.keys(SCHEDULES).map((k) => el("option", { value: k, textContent: t(`schedule_${k}`) })),
   );
   select.value = mode;
-  const repeats = labelled(t("schedule"), select);
-  if (mode === "days") return [repeats, dayPicker(habit, patch)];
+  const repeats = formField(t("schedule"), select);
+  if (mode === "days") return [repeats, formGroup(t("onDays"), [dayPicker(habit, patch)])];
   if (mode === "daily") return [repeats];
   const every = el("input", {
     type: "number",
@@ -105,11 +106,10 @@ function scheduleFields(habit, patch) {
     step: 1,
     inputMode: "numeric",
     value: habit.every,
-    "aria-label": t("interval"),
     "data-focus-key": `${habit.id}:every`,
     onchange: () => patch({ every: Math.max(2, Math.round(Number(every.value)) || 2) }),
   });
-  return [repeats, el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t("everyN") }), every, el("span", { class: "meta-label", textContent: t("daysWord") })])];
+  return [repeats, formField(t("interval"), every, { after: t("daysWord") })];
 }
 
 function trackFields(habit, patchRule) {
@@ -119,7 +119,7 @@ function trackFields(habit, patchRule) {
     ["", "time", "amount"].map((k) => el("option", { value: k, textContent: t(`track_${k || "none"}`) })),
   );
   track.value = isTracked(habit) ? habit.track : "";
-  const fields = [labelled(t("trackLabel"), track)];
+  const fields = [formField(t("trackLabel"), track, { wide: true })];
   if (!isTracked(habit)) return fields;
   const minimum = el("input", {
     type: "number",
@@ -131,14 +131,14 @@ function trackFields(habit, patchRule) {
     "data-focus-key": `${habit.id}:minimum`,
     onchange: () => patchRule({ minimum: Math.max(0, Number(minimum.value) || 0) }),
   });
-  fields.push(labelled(t("minimumLabel"), minimum, `${unitOf(habit)} ${t("minimumAfter")}`.trim()));
+  fields.push(formField(t("minimumLabel"), minimum, { after: `${unitOf(habit)} ${t("minimumAfter")}`.trim(), wide: true }));
   const combine = el(
     "select",
     { class: "pill-select", "data-focus-key": `${habit.id}:combine`, onchange: () => patchRule({ combine: combine.value }) },
     ["add", "separate"].map((k) => el("option", { value: k, textContent: t(`combine_${k}`) })),
   );
   combine.value = habit.combine === "separate" ? "separate" : "add";
-  fields.push(labelled(t("combineLabel"), combine));
+  fields.push(formField(t("combineLabel"), combine, { wide: true }));
   return fields;
 }
 
@@ -170,10 +170,10 @@ function measureFields(habit, patch, get = () => habit) {
       "data-focus-key": `${habit.id}:measure:${m.id}`,
     }, (value) => change(m, "name", value, { typing: true }));
     const unit = liveInput({
-      class: "num-input",
+      class: "unit-input",
       value: m.unit,
       maxLength: 12,
-      placeholder: t("unitPlaceholder"),
+      placeholder: t("unit"),
       "aria-label": t("measureUnit", { name: measureLabel(habit, m).name }),
       "data-focus-key": `${habit.id}:measureUnit:${m.id}`,
     }, (value) => change(m, "unit", value, { typing: true }));
@@ -189,8 +189,9 @@ function measureFields(habit, patch, get = () => habit) {
     ui.focus = `${habit.id}:measure:${m.id}`;
     set([...now(), m]);
   };
+  const offered = MEASURE_PRESETS.filter((x) => x.key === "custom" || !list.some((m) => m.name === t(`preset_${x.key}`)));
   const presets = list.length < MAX_MEASURES
-    ? el("div", { class: "chips", role: "group", "aria-label": t("addMeasure") }, MEASURE_PRESETS.map((x) =>
+    ? el("div", { class: "chips", role: "group", "aria-label": t("addMeasure") }, offered.map((x) =>
       el("button", { type: "button", class: "chip chip-small", "data-focus-key": `${habit.id}:preset:${x.key}`, onclick: () => add(x) }, [icon("plus"), el("span", { textContent: t(`preset_${x.key}`) })])))
     : null;
   const defs = [{ id: "main" }, ...list];
@@ -201,22 +202,20 @@ function measureFields(habit, patch, get = () => habit) {
     for (const a of defs) for (const b of defs) if (a.id !== b.id) options.push([`${a.id}|${b.id}`, measureLabel(habit, { id: "ratio", of: a.id, per: b.id }).name]);
     // Time per distance is a pace: lower is better.
     const guess = (of) => (of === "main" && habit.track === "time" ? "lower" : "higher");
-    ratio = el("div", { class: "measure-row" }, [
-      el("span", { class: "meta-label", textContent: t("ratioLabel") }),
+    ratio = formGroup(t("ratioLabel"), [
       pillSelect(t("ratioLabel"), `${habit.id}:ratio`, r ? `${r.of}|${r.per}` : "", options, (v) => {
         const [of, per] = v.split("|");
         patch({ ratio: v ? { of, per, better: guess(of) } : undefined });
       }),
       r ? betterSelect(`${habit.id}:ratioBetter`, r.better, t("betterFor", { name: t("ratioLabel") }), (v) => patch({ ratio: { ...r, better: v } })) : null,
-    ]);
+    ].filter(Boolean), "ratio-fields");
   }
-  return el("div", { class: "measures", role: "group", "aria-label": t("measuresLabel") }, [
-    el("p", { class: "meta-label", textContent: t("measuresLabel") }),
+  return formGroup(t("measuresLabel"), [
     el("p", { class: "hint", textContent: t("measuresHint", { count: MAX_MEASURES }) }),
     ...rows,
     presets,
     ratio,
-  ]);
+  ].filter(Boolean), "measures");
 }
 
 const peersOf = (habit) => habits().filter((h) => Boolean(h.archived) === Boolean(habit.archived));
@@ -255,6 +254,13 @@ function alsoInField(habit, patch) {
     textContent: g,
     onclick: () => set(extra.includes(g) ? extra.filter((x) => x !== g) : [...extra, g]),
   }));
+  const add = () => {
+    const name = input.value.trim();
+    input.value = "";
+    if (!name || name === first || extra.includes(name)) return null;
+    set([...extra, name]);
+    return name;
+  };
   const input = el("input", {
     class: "unit-input",
     placeholder: t("newGroup"),
@@ -263,25 +269,22 @@ function alsoInField(habit, patch) {
     onkeydown: (e) => {
       if (e.key !== "Enter") return;
       e.preventDefault();
-      const name = input.value.trim();
-      input.value = "";
-      if (!name || name === first || extra.includes(name)) return;
-      ui.focus = `${habit.id}:also:${name}`;
-      set([...extra, name]);
+      ui.focus = `${habit.id}:also:${input.value.trim()}`;
+      if (!add()) ui.focus = null;
     },
+    // A phone's keyboard may be closed without Enter.
+    onchange: add,
   });
   input.setAttribute("list", "groups");
-  return el("span", { class: "meta-group", role: "group", "aria-label": t("alsoIn") }, [el("span", { class: "meta-label", textContent: t("alsoIn") }), ...chips, input]);
+  return formGroup(t("alsoIn"), [el("div", { class: "chips" }, [...chips, input])]);
 }
 
-function habitSummary(habit) {
-  return el("p", { class: "item-marks" }, [
-    mark(habitKind(habit)),
-    canSchedule(habit) ? mark(scheduleText(habit)) : null,
-    habit.time ? mark(habit.time) : null,
-    ...groupsOf(habit).map((g) => mark(g)),
-  ]);
-}
+const habitMarks = (habit) => [
+  mark(habitKind(habit)),
+  canSchedule(habit) ? mark(scheduleText(habit)) : null,
+  habit.time ? mark(habit.time) : null,
+  ...groupsOf(habit).map((g) => mark(g)),
+];
 
 // A rule change still waiting for its scope is answered first, so it is never dropped unseen.
 function promptPending() {
@@ -363,10 +366,6 @@ function restoreHabit(habit) {
 const TARGET_AFTER = { weekly: "timesWeek", monthly: "timesMonth", amount: "aDay", timer: "minDay" };
 const WHOLE_TARGET = new Set(["weekly", "monthly"]);
 
-function editorSection(id, title, children) {
-  return el("div", { class: "editor-section", role: "group", "aria-labelledby": id }, [el("h3", { class: "field-label", id, textContent: title }), ...children]);
-}
-
 function typePicker(habit, patchRule) {
   return el("div", { class: "type-options", role: "radiogroup", "aria-label": t("type") }, TYPES.map((k) => {
     const input = el("input", {
@@ -433,9 +432,9 @@ function moreOptions(habit, { patch, patchRule, get }) {
   }, (value) => patch({ group: value }, { typing: true }));
   // `list` is read-only as a property.
   group.setAttribute("list", "groups");
-  const fields = [labelled(t("since"), start), labelled(t("group"), group), alsoInField(habit, patch)];
-  if (canTrack(habit)) fields.push(...trackFields(habit, patchRule));
-  if (isTracked(habit) && habit.track === "amount" && habit.type !== "amount") fields.push(labelled(t("unit"), unitInput(habit, patch)));
+  const sessions = canTrack(habit) ? trackFields(habit, patchRule) : [];
+  if (isTracked(habit) && habit.track === "amount" && habit.type !== "amount") sessions.splice(1, 0, formField(t("unit"), unitInput(habit, patch)));
+  if (isTracked(habit)) sessions.push(measureFields(habit, patch, get));
   const set = [
     groupsOf(habit).length ? groupsOf(habit).join(", ") : null,
     isTracked(habit) ? t(`track_${habit.track}`) : null,
@@ -449,7 +448,10 @@ function moreOptions(habit, { patch, patchRule, get }) {
     },
   }, [
     el("summary", { "data-focus-key": `${habit.id}:more` }, [el("span", { textContent: t("moreOptions") }), set.length ? el("span", { class: "more-set", textContent: set.join(" · ") }) : null]),
-    el("div", { class: "editor-fields" }, [el("div", { class: "item-meta" }, fields), isTracked(habit) ? measureFields(habit, patch, get) : null]),
+    el("div", { class: "editor-fields" }, [
+      el("div", { class: "form-grid" }, [formField(t("group"), group), formField(t("since"), start), alsoInField(habit, patch)]),
+      sessions.length ? editorSection(`${habit.id}-sessions`, t("editSessions"), [el("div", { class: "form-grid" }, sessions)]) : null,
+    ]),
   ]);
   return details;
 }
@@ -462,7 +464,6 @@ function limitFields(habit, patch, patchRule) {
     step: "any",
     inputMode: "decimal",
     value: habit.limit ?? 0,
-    "aria-label": t("limitLabel"),
     "aria-describedby": `${habit.id}-limit-hint`,
     "data-focus-key": `${habit.id}:limit`,
     onchange: () => {
@@ -472,12 +473,12 @@ function limitFields(habit, patch, patchRule) {
   });
   const per = el(
     "select",
-    { class: "pill-select", "aria-label": t("limitPeriod"), "data-focus-key": `${habit.id}:per`, onchange: () => patchRule({ per: per.value }) },
+    { class: "pill-select", "data-focus-key": `${habit.id}:per`, onchange: () => patchRule({ per: per.value }) },
     LIMIT_PERIODS.map((k) => el("option", { value: k, textContent: t(`limitPer_${k}`) })),
   );
   per.value = LIMIT_PERIODS.includes(habit.per) ? habit.per : "day";
   return [
-    el("div", { class: "editor-row" }, [limit, unitInput(habit, patch), per]),
+    el("div", { class: "form-grid" }, [formField(t("limitLabel"), limit), formField(t("unit"), unitInput(habit, patch)), formField(t("limitPeriod"), per)]),
     el("p", { class: "hint", id: `${habit.id}-limit-hint`, textContent: t("limitHint") }),
   ];
 }
@@ -543,18 +544,18 @@ function habitEditor(habit, { patch, patchRule, get, onName, draft = false }) {
     "data-focus-key": `${habit.id}:time`,
     onchange: () => patch({ time: time.value || undefined }),
   });
-  const when = [...(canSchedule(habit) ? scheduleFields(habit, patchRule) : []), labelled(t("timeOfDay"), time)];
+  const when = [...(canSchedule(habit) ? scheduleFields(habit, patchRule) : []), formField(t("timeOfDay"), time)];
 
   return [
     el("div", { class: "field" }, [
-      el("label", { class: "field-label", for: `${habit.id}-name`, textContent: t("habitName") }),
+      el("label", { class: "section-label", for: `${habit.id}-name`, textContent: t("habitName") }),
       Object.assign(name, { id: `${habit.id}-name` }),
       showError ? el("p", { class: "field-error", id: errorId, textContent: t("nameNeeded") }) : null,
     ]),
     templates,
     editorSection(`${habit.id}-what`, t("editWhat"), [typePicker(habit, patchRule)]),
     goal.length ? editorSection(`${habit.id}-goal`, t("editGoal"), goal) : null,
-    editorSection(`${habit.id}-when`, t("editWhen"), [el("div", { class: "editor-row" }, when)]),
+    editorSection(`${habit.id}-when`, t("editWhen"), [el("div", { class: "form-grid" }, when)]),
     ui.rulePrompt?.id === habit.id ? rulePromptRow(get()) : null,
     moreOptions(habit, { patch, patchRule, get }),
     hasPastRules(habit) ? el("p", { class: "item-marks" }, [mark(t("rulesSinceMark", { date: fmtDay(rulesSince(habit), longDay) }))]) : null,
@@ -577,28 +578,31 @@ function editRow(habit) {
   const at = peers.findIndex((h) => h.id === habit.id);
   const editorId = `habit-${habit.id}`;
   const title = el("span", { class: "item-title", textContent: habitName(habit) });
-  const toggle = el("button", {
-    type: "button",
-    class: "habit-toggle",
-    "aria-expanded": String(open),
-    "aria-controls": open ? editorId : null,
-    "data-focus-key": `${habit.id}:toggle`,
+  if (ui.reorder) {
+    return el("article", { class: "item", "data-id": habit.id }, [el("div", { class: "edit-row" }, [
+      title,
+      el("div", { class: "item-actions" }, [
+        iconButton("moveUp", t("moveUp"), () => moveHabit(habit, -1), { disabled: at === 0, "data-focus-key": `${habit.id}:up` }),
+        iconButton("moveDown", t("moveDown"), () => moveHabit(habit, 1), { disabled: at === peers.length - 1, "data-focus-key": `${habit.id}:down` }),
+      ]),
+    ])]);
+  }
+  const toggle = rowToggle({
+    title,
+    marks: open ? [] : habitMarks(habit).filter(Boolean),
+    open,
+    controls: editorId,
+    focusKey: `${habit.id}:toggle`,
     onclick: () => {
       if (open) return closeEditor(habit);
       if (promptPending()) return;
       ui.openHabit = habit.id;
+      ui.reveal = habit.id;
       render();
     },
-  }, [title, icon(open ? "up" : "down")]);
-  const head = el("div", { class: "edit-row" }, [
-    toggle,
-    el("div", { class: "item-actions" }, [
-      habit.archived ? textButton(t("restore"), () => restoreHabit(habit), { small: true }) : null,
-      iconButton("up", t("moveUp"), () => moveHabit(habit, -1), { disabled: at === 0, "data-focus-key": `${habit.id}:up` }),
-      iconButton("down", t("moveDown"), () => moveHabit(habit, 1), { disabled: at === peers.length - 1, "data-focus-key": `${habit.id}:down` }),
-    ]),
-  ]);
-  if (!open) return el("article", { class: "item", "data-id": habit.id }, [head, habitSummary(habit)]);
+  });
+  const head = el("div", { class: "edit-row" }, [toggle, habit.archived ? textButton(t("restore"), () => restoreHabit(habit), { small: true }) : null]);
+  if (!open) return el("article", { class: "item", "data-id": habit.id }, [head]);
 
   // A rule change waiting for its scope shows as picked, so the fields match what the prompt asks about.
   const shown = ui.rulePrompt?.id === habit.id ? { ...habit, ...ui.rulePrompt.patch } : habit;
@@ -624,10 +628,10 @@ function editRow(habit) {
     head,
     el("div", { class: "habit-editor", id: editorId }, [
       ...habitEditor(shown, { patch, patchRule, get, onName: (v) => (title.textContent = v.trim() || t("untitled")) }),
-      el("div", { class: "row editor-footer" }, [
+      el("div", { class: "editor-footer" }, [
         el("button", { type: "button", class: "btn btn-primary", "data-focus-key": `${habit.id}:done`, onclick: () => closeEditor(habit) }, [el("span", { textContent: t("done") })]),
         el("span", { class: "hint", textContent: t("savesAsYouGo") }),
-        el("span", { class: "row editor-danger" }, [
+        el("span", { class: "editor-danger" }, [
           habit.archived ? null : textButton(t("archive"), archive, { small: true }),
           textButton(t("deleteHabit"), remove, { small: true, danger: true }),
         ]),
@@ -643,10 +647,10 @@ function draftRow(habit) {
     if (!opts?.typing) render();
   };
   return el("article", { class: "item is-open is-draft", "data-id": habit.id }, [
-    el("h3", { class: "item-title draft-title", textContent: t("newHabit") }),
+    el("h3", { class: "item-title", textContent: t("newHabit") }),
     el("div", { class: "habit-editor" }, [
       ...habitEditor(habit, { patch, patchRule: patch, get: () => ui.draft, draft: true }),
-      el("div", { class: "row editor-footer" }, [
+      el("div", { class: "editor-footer" }, [
         el("button", { type: "button", class: "btn btn-primary", "data-focus-key": `${habit.id}:add`, onclick: addDraft }, [icon("plus"), el("span", { textContent: t("addHabit") })]),
         textButton(t("cancel"), leaveDraft, { small: true }),
       ]),
@@ -665,7 +669,7 @@ function breakRow(item) {
   };
   const who = el(
     "select",
-    { class: "pill-select", "aria-label": t("habit"), "data-focus-key": `${item.id}:who`, onchange: () => save({ habitId: who.value }) },
+    { class: "pill-select", "data-focus-key": `${item.id}:who`, onchange: () => save({ habitId: who.value }) },
     [el("option", { value: "", textContent: t("allHabits") }), ...habits().filter((h) => h.type !== "avoid" || h.id === item.habitId).map((h) => el("option", { value: h.id, textContent: habitName(h) }))],
   );
   who.value = item.habitId ?? "";
@@ -677,11 +681,12 @@ function breakRow(item) {
       "data-focus-key": `${item.id}:${field}`,
       onchange: () => input.value && save({ [field]: input.value }),
     });
-    return el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t(labelKey) }), input]);
+    return formField(t(labelKey), input);
   };
   return el("article", { class: "item", "data-id": item.id }, [
-    el("div", { class: "edit-row" }, [
-      el("div", { class: "item-meta" }, [who, date("from", "breakFrom", "breakStarts"), date("to", "breakTo", "breakEnds"), item.from <= today() && today() <= item.to ? mark(t("onBreak"), "yellow") : null]),
+    item.from <= today() && today() <= item.to ? el("p", { class: "item-marks" }, [mark(t("onBreak"), "yellow")]) : null,
+    el("div", { class: "edit-row break-row" }, [
+      el("div", { class: "form-grid" }, [formField(t("habit"), who, { wide: true }), date("from", "breakFrom", "breakStarts"), date("to", "breakTo", "breakEnds")]),
       el("div", { class: "item-actions" }, [iconButton("x", t("removeBreak"), () => undoable(t("breakRemoved"), [{ t: "delBreak", id: item.id }], () => store.commit({ t: "break", break: item })))]),
     ]),
   ]);
@@ -696,11 +701,23 @@ export function habitsView() {
     startDraft();
     render();
   };
+  if (current.length < 2) ui.reorder = false;
+  const reorder = () => {
+    if (promptPending()) return;
+    ui.reorder = !ui.reorder;
+    ui.openHabit = null;
+    ui.focus = "habits:reorder";
+    render();
+  };
+  const tools = [
+    current.length > 1 ? textButton(t(ui.reorder ? "done" : "reorder"), reorder, { small: !ui.reorder, focusKey: "habits:reorder" }) : null,
+    ui.reorder ? null : textButton(t("addHabit"), add, { plus: true }),
+  ];
   return [
     el("datalist", { id: "groups" }, allGroups().map((name) => el("option", { value: name }))),
     lane("muted", t("habits"), {
       count: current.length ? t("habits", { count: current.length }) : "",
-      tools: ui.draft ? [] : [textButton(t("addHabit"), add, { plus: true })],
+      tools: ui.draft ? [] : tools.filter(Boolean),
       rows: ui.draft || current.length ? [ui.draft ? draftRow(ui.draft) : null, ...current.map(editRow)].filter(Boolean) : [startRow(add, t("habitsEmpty"))],
     }),
     habits().length ? lane("blue", t("breaks"), { tools: [textButton(t("addBreak"), addBreak, { plus: true })], rows: breaks.map(breakRow), empty: t("breaksEmpty") }) : null,

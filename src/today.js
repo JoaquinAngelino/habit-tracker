@@ -281,7 +281,7 @@ function todayRow(habit, day) {
     body: [
       el("p", { class: "item-title", textContent: habitName(habit) }),
       el("p", { class: "item-marks" }, marks),
-      withSessions ? el("div", { class: "row session-row" }, sessionInput(habit, rule, day)) : null,
+      withSessions ? el("div", { class: "session-form" }, sessionInput(habit, rule, day)) : null,
       noteInput,
       links.length ? el("p", { class: "item-links" }, links) : null,
     ],
@@ -396,10 +396,9 @@ function sessionInput(habit, rule, day) {
     render();
   };
   const labelledField = (name, input) => (measures.length ? labelled(name, input, "", "session-field") : input);
-  const inputs = [labelledField(measureLabel(habit, { id: "main" }).name, main), ...extras.map(([m, input]) => labelledField(measureLabel(habit, m).name, input))];
+  const inputs = el("div", { class: "session-fields" }, [labelledField(measureLabel(habit, { id: "main" }).name, main), ...extras.map(([m, input]) => labelledField(measureLabel(habit, m).name, input))]);
   if (item) {
-    return [
-      ...inputs,
+    return [inputs, el("div", { class: "row" }, [
       el("button", { type: "button", class: "btn", textContent: t("save"), onclick: save }),
       textButton(t("removeOne"), () => {
         ui.sessionEdit = null;
@@ -408,13 +407,12 @@ function sessionInput(habit, rule, day) {
         removeSession(habit, day, edit.index);
       }, { small: true, danger: true }),
       textButton(t("cancel"), close, { small: true }),
-    ];
+    ])];
   }
-  return [
-    ...inputs,
-    iconButton("plus", t("addSession"), save, { "data-focus-key": `${habit.id}:addSession` }),
+  return [inputs, el("div", { class: "row" }, [
+    el("button", { type: "button", class: "btn", "data-focus-key": `${habit.id}:addSession`, onclick: save }, [icon("plus"), el("span", { textContent: t("addSession") })]),
     rule.track === "time" && day === today() ? timerButton(habit) : null,
-  ];
+  ])];
 }
 
 function groupLane(name, list, day) {

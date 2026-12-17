@@ -1,7 +1,7 @@
 import { el, iconButton, mark, lane, toast } from "./ui.js";
 import { KINDS, REPEATS, sortTasks, uid, completeTask, monthlyDates, repeating, weeklyDates, weekday, dayOfMonth, reopenTask, rescheduled, isUpcoming, PRIORITIES, labelsOf, parseLabels } from "./lib.js";
 import { t } from "./i18n.js";
-import { today, ui, store, data, habits, fmtDay, habitName, weekdayName, textButton, itemRow, commitAll, undoable, labelled, render } from "./shared.js";
+import { today, ui, store, data, habits, fmtDay, habitName, weekdayName, textButton, itemRow, commitAll, undoable, formField, editorSection, rowToggle, render } from "./shared.js";
 
 const DONE_TASKS_SHOWN = 20;
 
@@ -28,6 +28,7 @@ function toggleTask(id) {
   const task = data().tasks.find((x) => x.id === id);
   if (!task) return;
   if (!task.done) ui.popped = task.id;
+  if (ui.openTask === id) ui.openTask = null;
   commitAll(task.done ? reopenTask(task, data().tasks) : completeTask(task, today(), uid, data().tasks));
 }
 
@@ -36,8 +37,24 @@ function stepsMark(task) {
   return steps.length ? mark(t("stepsDone", { done: steps.filter((s) => s.done).length, total: steps.length })) : null;
 }
 
+const saveStep = (task, step, patch) => store.commit({ t: "step", task: task.id, step: { ...step, ...patch } });
+
+const stepCheck = (task, step, label) => {
+  const check = el("input", {
+    type: "checkbox",
+    checked: Boolean(step.done),
+    "aria-label": label,
+    "data-focus-key": `${step.id}:done`,
+    onchange: () => saveStep(task, step, { done: check.checked }),
+  });
+  return check;
+};
+
+// On a closed task its steps can be checked off but not changed.
+const stepList = (task) => (task.steps ?? []).map((step) =>
+  el("label", { class: `step step-line${step.done ? " is-closed" : ""}` }, [el("span", { class: "step-check" }, [stepCheck(task, step, null)]), el("span", { class: "step-title", textContent: step.title.trim() || t("stepPlaceholder") })]));
+
 function stepRows(task) {
-  const save = (step, patch) => store.commit({ t: "step", task: task.id, step: { ...step, ...patch } });
   // Put back where it was, among the steps as they are by then.
   const restore = (step, at) => {
     const now = data().tasks.find((x) => x.id === task.id);
@@ -47,20 +64,13 @@ function stepRows(task) {
     store.commit({ t: "task", task: { ...now, steps } });
   };
   return (task.steps ?? []).map((step, at) => {
-    const check = el("input", {
-      type: "checkbox",
-      checked: Boolean(step.done),
-      "aria-label": t("stepDone"),
-      "data-focus-key": `${step.id}:done`,
-      onchange: () => save(step, { done: check.checked }),
-    });
     const title = el("input", {
       class: "title-input",
       value: step.title,
       placeholder: t("stepPlaceholder"),
       "aria-label": t("stepPlaceholder"),
       "data-focus-key": `${step.id}:title`,
-      onchange: () => save(step, { title: title.value }),
+      onchange: () => saveStep(task, step, { title: title.value }),
       onkeydown: (e) => e.key === "Enter" && title.blur(),
     });
     const remove = () => {
@@ -68,7 +78,7 @@ function stepRows(task) {
       ui.focus = near ? `${near.id}:remove` : `${task.id}:addStep`;
       undoable(t("stepRemoved"), [{ t: "delStep", task: task.id, id: step.id }], () => restore(step, at));
     };
-    return el("div", { class: `step${step.done ? " is-closed" : ""}` }, [el("label", { class: "step-check" }, [check]), title, iconButton("x", t("removeStep"), remove, { "data-focus-key": `${step.id}:remove` })]);
+    return el("div", { class: `step${step.done ? " is-closed" : ""}` }, [el("label", { class: "step-check" }, [stepCheck(task, step, t("stepDone"))]), title, iconButton("x", t("removeStep"), remove, { "data-focus-key": `${step.id}:remove` })]);
   });
 }
 
@@ -120,20 +130,22 @@ export function dueRow(task) {
   });
 }
 
-// `at` and `list` place the row among those of its lane, as `map` gives them.
-function taskRow(task, at = 0, list = [task]) {
+function taskEditor(task, { onTitle, remove }) {
   const title = el("input", {
-    class: "title-input",
+    class: "name-input",
+    id: `${task.id}-title`,
     value: task.title,
     placeholder: t("taskPlaceholder"),
-    "aria-label": t("taskName"),
     "data-focus-key": `${task.id}:title`,
-    oninput: () => patchTask(task.id, { title: title.value }, { typing: true }),
+    oninput: () => {
+      patchTask(task.id, { title: title.value }, { typing: true });
+      onTitle(title.value);
+    },
     onkeydown: (e) => e.key === "Enter" && title.blur(),
   });
   const kind = el(
     "select",
-    { class: "pill-select", "aria-label": t("type"), "data-focus-key": `${task.id}:kind`, onchange: () => patchTask(task.id, { kind: kind.value }) },
+    { class: "pill-select", "data-focus-key": `${task.id}:kind`, onchange: () => patchTask(task.id, { kind: kind.value }) },
     KINDS.map((k) => el("option", { value: k, textContent: t(`kind_${k}`) })),
   );
   kind.value = task.kind;
@@ -191,13 +203,13 @@ function taskRow(task, at = 0, list = [task]) {
   const dueWeekday = weekdaySelect("dueWeekday", task.due);
   const repeat = el(
     "select",
-    { class: "pill-select", "aria-label": t("taskRepeat"), "data-focus-key": `${task.id}:repeat`, onchange: () => patchTask(task.id, repeating(task, repeat.value)) },
+    { class: "pill-select", "data-focus-key": `${task.id}:repeat`, onchange: () => patchTask(task.id, repeating(task, repeat.value)) },
     REPEATS.map((k) => el("option", { value: k, textContent: t(`repeat_${k || "none"}`) })),
   );
   repeat.value = REPEATS.includes(task.repeat) ? task.repeat : "";
   const priority = el(
     "select",
-    { class: "pill-select", "aria-label": t("priority"), "data-focus-key": `${task.id}:priority`, onchange: () => patchTask(task.id, { priority: priority.value || undefined }) },
+    { class: "pill-select", "data-focus-key": `${task.id}:priority`, onchange: () => patchTask(task.id, { priority: priority.value || undefined }) },
     PRIORITIES.map((k) => el("option", { value: k, textContent: t(`priority_${k || "normal"}`) })),
   );
   priority.value = PRIORITIES.includes(task.priority) ? task.priority : "";
@@ -220,7 +232,6 @@ function taskRow(task, at = 0, list = [task]) {
     value: labelsOf(task).join(", "),
     maxLength: 80,
     placeholder: t("labelsPlaceholder"),
-    "aria-label": t("labels"),
     "data-focus-key": `${task.id}:labels`,
     onchange: () => {
       const list = parseLabels(labels.value);
@@ -228,34 +239,74 @@ function taskRow(task, at = 0, list = [task]) {
     },
     onkeydown: (e) => e.key === "Enter" && labels.blur(),
   });
+  const close = () => {
+    ui.openTask = null;
+    ui.focus = `${task.id}:toggle`;
+    render();
+  };
+  const dated = task.done ? task.from || task.due : true;
+  const starts = byDay ? formField(t("fromDay"), fromDay) : formField(t("from"), byWeekday ? fromWeekday : from);
+  const ends = byDay ? formField(t("dueDay"), dueDay) : formField(t("due"), byWeekday ? dueWeekday : due);
   const steps = stepRows(task);
+  const addStepButton = task.done ? null : textButton(t("addStep"), () => addStep(task), { small: true, plus: true, focusKey: `${task.id}:addStep` });
+  return el("div", { class: "habit-editor", id: `task-${task.id}` }, [
+    el("div", { class: "field" }, [el("label", { class: "section-label", for: `${task.id}-title`, textContent: t("taskName") }), title]),
+    el("div", { class: "form-grid" }, [
+      dated && !(task.repeat === "daily" && !task.from) ? starts : null,
+      dated ? ends : null,
+      ...(task.done ? [formField(t("type"), kind)] : [
+        formField(t("taskRepeat"), repeat),
+        task.due || task.from ? formField(t("remindAt"), time) : null,
+        formField(t("type"), kind),
+        formField(t("priority"), priority),
+        habits().length ? formField(t("habit"), habit) : null,
+        formField(t("labels"), labels, { wide: true }),
+      ]),
+    ]),
+    steps.length || addStepButton ? editorSection(`${task.id}-steps`, t("editSteps"), [steps.length ? el("div", { class: "steps" }, steps) : null, addStepButton].filter(Boolean)) : null,
+    el("div", { class: "editor-footer" }, [
+      el("button", { type: "button", class: "btn btn-primary", "data-focus-key": `${task.id}:close`, onclick: close }, [el("span", { textContent: t("done") })]),
+      el("span", { class: "hint", textContent: t("savesAsYouGo") }),
+      el("span", { class: "editor-danger" }, [textButton(t("deleteTask"), remove, { small: true, danger: true, focusKey: `${task.id}:delete` })]),
+    ]),
+  ]);
+}
+
+const summaryMarks = (task) => [mark(t(`kind_${task.kind}`)), fromMark(task), dueMark(task), task.repeat ? mark(t(`repeat_${task.repeat}`)) : null, stepsMark(task), ...taskMarks(task)].filter(Boolean);
+
+// `at` and `list` place the row among those of its lane, as `map` gives them.
+function taskRow(task, at = 0, list = [task]) {
+  const open = ui.openTask === task.id;
+  const name = (text) => text.trim() || t("untitledTask");
+  const title = el("span", { class: "item-title", textContent: name(task.title) });
+  const toggle = rowToggle({
+    title,
+    marks: open ? [] : summaryMarks(task),
+    open,
+    controls: `task-${task.id}`,
+    focusKey: `${task.id}:toggle`,
+    onclick: () => {
+      ui.openTask = open ? null : task.id;
+      if (!open) ui.reveal = task.id;
+      render();
+    },
+  });
   const remove = () => {
     const near = list[at + 1] ?? list[at - 1];
-    ui.focus = near ? `${near.id}:delete` : "tasks:add";
+    ui.focus = near ? `${near.id}:toggle` : "tasks:add";
+    ui.openTask = null;
     removeTasks([task.id], t("taskDeleted"));
   };
+  const steps = open ? [] : stepList(task);
   return itemRow({
     id: task.id,
     closed: Boolean(task.done),
     tape: taskTape(task),
-    body: [
-      title,
-      el("div", { class: "item-meta" }, [
-        kind,
-        task.repeat === "daily" && !task.from
-          ? null
-          : el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t(byDay ? "fromDay" : "from") }), byDay ? fromDay : byWeekday ? fromWeekday : from]),
-        el("span", { class: "meta-group" }, [el("span", { class: "meta-label", textContent: t(byDay ? "dueDay" : "due") }), byDay ? dueDay : byWeekday ? dueWeekday : due]),
-        fromMark(task),
-        dueMark(task),
-        task.done ? null : repeat,
-        stepsMark(task),
-        ...(task.done ? taskMarks(task) : [priority, task.due || task.from ? labelled(t("remindAt"), time) : null, habits().length ? habit : null, labels]),
-        task.done ? null : textButton(t("addStep"), () => addStep(task), { small: true, plus: true, focusKey: `${task.id}:addStep` }),
-      ]),
-    ],
-    side: el("div", { class: "item-x" }, [iconButton("x", t("deleteTask"), remove, { "data-focus-key": `${task.id}:delete` })]),
-    after: steps.length ? [el("div", { class: "steps" }, steps)] : [],
+    body: [toggle],
+    after: [
+      steps.length ? el("div", { class: "steps" }, steps) : null,
+      open ? taskEditor(task, { onTitle: (v) => (title.textContent = name(v)), remove }) : null,
+    ].filter(Boolean),
   });
 }
 
@@ -268,6 +319,8 @@ function removeTasks(ids, text) {
 function addTask() {
   const task = { id: uid(), title: "", kind: KINDS.includes(ui.taskFilter) ? ui.taskFilter : "do", due: "", done: "", created: today() };
   if (ui.taskFilter.startsWith("#")) task.labels = [ui.taskFilter.slice(1)];
+  ui.openTask = task.id;
+  ui.reveal = task.id;
   ui.focus = `${task.id}:title`;
   store.commit({ t: "task", task }, { typing: true, quiet: false });
 }
