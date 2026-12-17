@@ -458,6 +458,28 @@ async function setShare(share, same, { create = false } = {}) {
   store.commit({ t: "share", share });
 }
 
+const onIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+// Where reminders stand on this device: "on", "off", or what is in their way.
+export function remindState() {
+  if (!canRemind()) return onIos() && navigator.standalone !== true ? "install" : "unsupported";
+  if (!inAccount()) return "account";
+  if (globalThis.Notification?.permission === "denied") return "blocked";
+  return settings.remind ? "on" : "off";
+}
+
+// Both give what there is to say about it, such as why it failed.
+export async function setRemind(on) {
+  await accountAction((same) => TOGGLES.remind(on, same));
+  return ui.accountNote;
+}
+
+export function setNudge(time) {
+  settings.nudge = time || undefined;
+  saveSettings();
+  return setRemind(true);
+}
+
 const TOGGLES = {
   feed: async (on, same) => {
     if (on) {
@@ -638,11 +660,7 @@ function paintAccountOptions() {
     const nudge = el("input", {
       type: "time",
       value: settings.nudge ?? "",
-      onchange: () => {
-        settings.nudge = nudge.value || undefined;
-        saveSettings();
-        accountAction((same) => TOGGLES.remind(true, same));
-      },
+      onchange: () => setNudge(nudge.value),
     });
     rows.push(labelled(t("nudgeLabel"), nudge), hint(t("nudgeHint")));
   }
@@ -923,8 +941,7 @@ function initInstall() {
   const button = $("#installApp");
   let prompt = null;
   // iOS installs from the Share sheet only, and sends reminders to the installed app only.
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  $("#installHint").hidden = !ios || navigator.standalone === true;
+  $("#installHint").hidden = !onIos() || navigator.standalone === true;
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();
     prompt = event;

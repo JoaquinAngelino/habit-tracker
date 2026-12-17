@@ -21,6 +21,10 @@ Check-off, amount and timer habits can repeat every day, on some days of the wee
 
 A day off does not break the streak or count against the completion rate, and still counts if you log it anyway. For weekly and monthly habits, a break shrinks the week's or month's target by the share of days it covers, and so do the days before the habit began in its first week or month; a week or month wholly on break is off unless its target was met.
 
+### Alerts
+
+The bell at the top counts what needs you today: streaks that end today, from the **Evening check at** time or 19:00 without one, an avoid limit passed by something logged today, and overdue tasks. Each opens its habit or task. It also shows the next reminder and turns reminders on or off (see [With an account](#with-an-account)).
+
 ### Order, groups and times
 
 Changing a habit's type, target or schedule asks how far back the change reaches: from today, so earlier days keep the rules they were logged under; since its current rules began; or its whole history. Later changes the same day follow the same answer until the app is reloaded. A new unit that converts from the old one, such as hours to minutes or km to miles, asks whether to convert: that rewrites what was logged, the target, the limit, the session minimum, earlier rules and goal totals. Time, length, volume and weight units are known, in English and Spanish; any other unit keeps the numbers as they are.

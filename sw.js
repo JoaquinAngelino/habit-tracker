@@ -18,6 +18,7 @@ const SHELL = [
   "share.html",
   "terms.html",
   "src/account.js",
+  "src/alerts.js",
   "src/app.js",
   "src/card.js",
   "src/crypto.js",

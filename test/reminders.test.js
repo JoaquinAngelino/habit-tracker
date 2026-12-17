@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyData, reminderTimes, reminderPlan } from "../src/lib.js";
+import { emptyData, reminderTimes, reminderPlan, alertsFor } from "../src/lib.js";
 
 const TODAY = "2026-11-24"; // a Tuesday
 
@@ -82,4 +82,37 @@ test("a weekly habit is reminded until its target is met, and nudged on the week
   assert.deepEqual(open.filter((x) => x.kind === "nudge").map((x) => x.date), ["2026-11-29"]);
   data.log[TODAY] = { w: 1 };
   assert.deepEqual(reminderPlan(data, TODAY, { days: 6, nudge: "21:00" }).items.map((x) => x.date), []);
+});
+
+const kinds = (list) => list.map((x) => [x.kind, (x.habit ?? x.task).id]);
+
+test("the bell holds streaks back until the evening, and counts only those with one to lose", () => {
+  const streakOf = (h) => ({ read: 3, run: 12, gym: 5 })[h.id] ?? 0;
+  const data = sample();
+  data.tasks = [];
+  data.habits.push({ id: "new", name: "New", type: "check", start: TODAY });
+  assert.deepEqual(alertsFor(data, TODAY, "18:59", { streakOf }), []);
+  // "read" is done, "gym" is off on Tuesdays and "new" has no streak yet.
+  assert.deepEqual(alertsFor(data, TODAY, "19:00", { streakOf }), [{ kind: "streak", habit: data.habits[1], streak: { count: 12, unit: "day" } }]);
+  assert.deepEqual(alertsFor(data, TODAY, "20:59", { nudge: "21:00", streakOf }), []);
+  assert.equal(alertsFor(data, TODAY, "21:00", { nudge: "21:00", streakOf }).length, 1);
+  data.log[TODAY] = {};
+  assert.deepEqual(kinds(alertsFor(data, TODAY, "22:00", { streakOf })), [["streak", "run"], ["streak", "read"]]);
+});
+
+test("the bell shows overdue tasks, oldest first, at any hour", () => {
+  const data = sample();
+  data.tasks.push({ id: "older", title: "Older", due: "2026-11-01" }, { id: "done", title: "Done", due: "2026-11-01", done: TODAY }, { id: "today", title: "Today", due: TODAY });
+  assert.deepEqual(kinds(alertsFor(data, TODAY, "08:00")), [["overdue", "older"], ["overdue", "late"]]);
+});
+
+test("a limit passed is in the bell the day it is logged over it, not for the rest of the week", () => {
+  const data = emptyData();
+  data.habits.push({ id: "tv", name: "TV", type: "avoid", start: "2026-01-01", limit: 2, per: "week" }, { id: "sugar", name: "Sugar", type: "avoid", start: "2026-01-01" });
+  data.log["2026-11-23"] = { tv: 2 };
+  data.log[TODAY] = { sugar: 1 };
+  assert.deepEqual(alertsFor(data, TODAY, "08:00"), []);
+  data.log[TODAY].tv = 1;
+  assert.deepEqual(kinds(alertsFor(data, TODAY, "08:00")), [["limit", "tv"]]);
+  assert.deepEqual(alertsFor(data, "2026-11-25", "08:00"), []);
 });

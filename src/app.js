@@ -8,6 +8,7 @@ import { tasksView } from "./tasks.js";
 import { timerLabel, todayView } from "./today.js";
 import { progressView } from "./progress.js";
 import { habitsView } from "./habits.js";
+import { initAlerts, paintAlerts } from "./alerts.js";
 import { paintStatus, showStatus, tellWorker, tellWorkerSoon, paintSettings, initSettings } from "./settings.js";
 
 onRender(render);
@@ -60,6 +61,7 @@ function render() {
   }
   repaintWaiting = false;
   tellWorkerSoon();
+  paintAlerts();
   const view = currentView();
   if (view === "progress" && PROGRESS_TABS.includes(route()[1]) && ui.progressTab !== route()[1]) {
     ui.progressTab = route()[1];
@@ -161,6 +163,7 @@ $("#theme").addEventListener("change", (e) => {
 });
 applyTranslations();
 initSettings();
+initAlerts();
 document.addEventListener("keydown", stepDays);
 window.addEventListener("hashchange", () => {
   ui.confirm = null;
@@ -168,8 +171,10 @@ window.addEventListener("hashchange", () => {
     ui.returnTo = null;
     ui.reorder = false;
   }
+  // An item opened from elsewhere has been brought into view.
+  const revealing = ui.reveal;
   render();
-  window.scrollTo(0, 0);
+  if (!revealing) window.scrollTo(0, 0);
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") {

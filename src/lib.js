@@ -820,6 +820,28 @@ export function reminderPlan(data, today, { days = REMINDER_DAYS, nudge = "", st
   return { until: addDays(today, days - 1), items };
 }
 
+// When streaks at risk are shown without an evening check of the person's own.
+const EVENING = "19:00";
+
+// What the bell counts at `now`, an HH:MM: from the evening on the streaks that end today, longest first, the
+// limits passed by something logged today, and the overdue tasks.
+export function alertsFor(data, today, now, { nudge = "", streakOf = () => 0 } = {}) {
+  const evening = isTime(nudge) ? nudge : EVENING;
+  const check = now >= evening && reminderPlan(data, today, { days: 1, nudge: evening, streakOf }).items.find((x) => x.kind === "nudge");
+  const atRisk = [...(check ? check.atRisk : [])].sort((a, b) => b.streak - a.streak);
+  const over = data.habits.filter((h) => {
+    if (h.type !== "avoid" || h.archived || h.start > today || isOff(data, h, today)) return false;
+    const rule = habitAt(h, today);
+    return rule.limit > 0 && entry(data, h.id, today) > 0 && overOn(data, rule, today);
+  });
+  const late = (data.tasks ?? []).filter((x) => !x.done && isIsoDate(x.due) && x.due < today).sort((a, b) => a.due.localeCompare(b.due));
+  return [
+    ...atRisk.map(({ habit, streak }) => ({ kind: "streak", habit, streak: { count: streak, unit: periodOf(habit) } })),
+    ...over.map((habit) => ({ kind: "limit", habit })),
+    ...late.map((task) => ({ kind: "overdue", task })),
+  ];
+}
+
 const MAX_TIMER_MINUTES = 24 * 60;
 
 // To the nearest minute; a timer that ran at all counts for one, and one left running stops counting after a day.
