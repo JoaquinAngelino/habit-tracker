@@ -25,6 +25,8 @@ const MAX_REMINDER_DEVICES = 5;
 // worker on the Free plan may make.
 const DEFAULT_MAX_REMINDED = 40;
 const REMIND_BATCH = 40;
+// The D1 requests of one `remind` that has minutes to cover, which a second one in the same run has to leave room for.
+const REMIND_QUERIES = 5;
 const PUSH_TIMEOUT = 10_000;
 // A run makes up for the minutes missed since the last one, this far back at most.
 const REMIND_BACK = 10;
@@ -654,7 +656,7 @@ async function dueTimes(env, times) {
 // The status a push service answered with; 0 when it did not answer in time.
 async function push(endpoint, header) {
   try {
-    const res = await fetch(endpoint, { method: "POST", headers: { Authorization: await header(endpoint), TTL: "3600" }, signal: AbortSignal.timeout(PUSH_TIMEOUT) });
+    const res = await fetch(endpoint, { method: "POST", headers: { Authorization: await header(endpoint), TTL: "3600", Urgency: "high" }, signal: AbortSignal.timeout(PUSH_TIMEOUT) });
     return res.status;
   } catch (err) {
     console.error(err);
@@ -673,11 +675,10 @@ function afterPush(env, { endpoint, failures }, status) {
 }
 
 // A push with no body: the app words the notification itself, so the server never holds its text.
-async function remind(env, now) {
-  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return;
+// Returns how much of the run's `max` requests it used.
+async function remind(env, now, max) {
   const times = await claimMinutes(env, now);
-  if (!times.length) return;
-  const max = Math.floor(Number(env.MAX_REMINDED)) > 0 ? Math.floor(Number(env.MAX_REMINDED)) : DEFAULT_MAX_REMINDED;
+  if (!times.length) return 0;
   // Those an earlier run left out go first, the longest wait ahead; the rest in random order, so a capped run
   // does not leave out the same devices every day.
   const { results } = await env.DB.prepare(
@@ -704,6 +705,21 @@ async function remind(env, now) {
     }));
   }
   await env.DB.batch(changes);
+  return sent.length + REMIND_QUERIES;
+}
+
+// Cron starts a run some seconds into its minute, so each run first covers what is already due, then waits
+// to send the next minute's reminders as it begins. That minute is claimed and read only after the wait.
+async function remindOnTime(env) {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return;
+  const max = Math.floor(Number(env.MAX_REMINDED)) > 0 ? Math.floor(Number(env.MAX_REMINDED)) : DEFAULT_MAX_REMINDED;
+  const start = Date.now();
+  const next = (Math.floor(start / 60_000) + 1) * 60_000;
+  const left = max - await remind(env, start, max);
+  // With no room left, the next minute stays unclaimed for the next run.
+  if (left <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - Date.now())));
+  await remind(env, next, left);
 }
 
 async function deleteAccount(env, userId) {
@@ -786,8 +802,8 @@ export default {
     for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
     return response;
   },
-  scheduled(event, env, ctx) {
-    ctx.waitUntil(remind(env, event.scheduledTime));
+  async scheduled(event, env, ctx) {
     if (new Date(event.scheduledTime).getUTCMinutes() === 0) ctx.waitUntil(sweep(env, event.scheduledTime));
+    await remindOnTime(env);
   },
 };

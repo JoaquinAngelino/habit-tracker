@@ -413,21 +413,16 @@ test("reminders push, with no body, to the devices due that minute and forget th
     sent.push({ url, init });
     return new Response(null, { status: url === gone ? 410 : 201 });
   };
-  const waits = [];
-  const tick = async (iso) => {
-    worker.scheduled({ scheduledTime: Date.parse(iso) }, env, { waitUntil: (p) => waits.push(p) });
-    await Promise.all(waits);
-  };
   try {
-    await tick("2026-11-24T07:29:00Z");
+    await cron("2026-11-24T07:29:00Z");
     assert.equal(sent.length, 0);
-    await tick("2026-11-24T07:30:20Z");
+    await cron("2026-11-24T07:30:20Z");
   } finally {
     globalThis.fetch = googleFetch;
   }
   assert.deepEqual(sent.map((x) => x.url).sort(), [phone, gone].sort());
   const { init } = sent.find((x) => x.url === phone);
-  assert.deepEqual([init.method, init.body, init.headers.TTL], ["POST", undefined, "3600"]);
+  assert.deepEqual([init.method, init.body, init.headers.TTL, init.headers.Urgency], ["POST", undefined, "3600", "high"]);
   const [, jwt, k] = /^vapid t=([\w.-]+), k=([\w-]+)$/.exec(init.headers.Authorization);
   const [head, claims, signature] = jwt.split(".");
   assert.equal(k, env.VAPID_PUBLIC_KEY);
@@ -454,10 +449,8 @@ test("an account can have reminders on a handful of devices, and a service is si
     headers.push(init.headers.Authorization);
     return new Response(null, { status: 201 });
   };
-  const waits = [];
   try {
-    worker.scheduled({ scheduledTime: Date.parse("2026-11-24T01:00:00Z") }, env, { waitUntil: (p) => waits.push(p) });
-    await Promise.all(waits);
+    await cron("2026-11-24T01:00:00Z");
   } finally {
     globalThis.fetch = googleFetch;
   }
@@ -485,9 +478,7 @@ test("a reminder with weekdays is pushed only on those days, and one without on 
   const googleFetch = globalThis.fetch;
   globalThis.fetch = async (url) => (sent.push(url), new Response(null, { status: 201 }));
   const tick = async (iso) => {
-    const waits = [];
-    worker.scheduled({ scheduledTime: Date.parse(iso) }, env, { waitUntil: (p) => waits.push(p) });
-    await Promise.all(waits);
+    await cron(iso);
     return sent.splice(0).sort();
   };
   try {
@@ -561,10 +552,33 @@ const device = (n) => `https://fcm.googleapis.com/fcm/send/${n}`;
 const remindAt = (token, endpoint, minutes, zone) => call("PUT", "/reminders", { token, body: { endpoint, minutes, zone } });
 const count = (sql, ...args) => env.DB.sql.prepare(sql).get(...args).n;
 
-async function cron(time) {
+// Plays a run that cron starts at `start`, on a clock that only moves when the worker waits: `onWait` runs
+// during the wait, which ends `early` ms too soon. Returns the time the run ended at.
+async function runFrom(start, { scheduledTime = start, onWait = () => {}, early = 0 } = {}) {
+  const real = { now: Date.now, setTimeout: globalThis.setTimeout };
+  let clock = start;
+  Date.now = () => clock;
+  globalThis.setTimeout = (done, ms) => {
+    Promise.resolve(onWait()).then(() => {
+      clock += ms - early;
+      done();
+    });
+  };
   const waits = [];
-  worker.scheduled({ scheduledTime: typeof time === "string" ? Date.parse(time) : time }, env, { waitUntil: (p) => waits.push(p) });
-  await Promise.all(waits);
+  try {
+    await worker.scheduled({ scheduledTime }, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+  } finally {
+    Date.now = real.now;
+    globalThis.setTimeout = real.setTimeout;
+  }
+  return clock;
+}
+
+// The run that sends the reminders of the minute `time` is in, started 52 seconds before it.
+function cron(time) {
+  const at = typeof time === "string" ? Date.parse(time) : time;
+  return runFrom(Math.floor(at / 60_000) * 60_000 - 52_000, { scheduledTime: at });
 }
 
 // Runs `run` with reminders on and the push services played by `answer`; `tick` returns where a run pushed.
@@ -698,6 +712,8 @@ test("a run pushes to no more devices than its cap, which the owner can raise", 
   const add = env.DB.sql.prepare("INSERT INTO reminders (endpoint, minute, user_id, updated_at) VALUES (?, 60, ?, ?)");
   for (let n = 1; n < 60; n++) add.run(device(n), userId, Date.now());
   await withPush(ok, async (tick) => {
+    // The run a minute before leaves the next one nothing to catch up on, so it has the whole cap.
+    await tick("2026-11-24T00:59:00Z");
     const first = await tick("2026-11-24T01:00:00Z");
     assert.equal(first.length, 40);
     // The 20 left out are sent to by the next run, and nobody twice.
@@ -706,9 +722,82 @@ test("a run pushes to no more devices than its cap, which the owner can raise", 
     assert.equal(new Set([...first, ...second]).size, 60);
     assert.deepEqual(await tick("2026-11-24T01:02:00Z"), []);
     env.MAX_REMINDED = "55";
+    await tick("2026-11-25T00:59:00Z");
     assert.equal((await tick("2026-11-25T01:00:00Z")).length, 55);
     env.MAX_REMINDED = "not a number";
+    await tick("2026-11-26T00:59:00Z");
     assert.equal((await tick("2026-11-26T01:00:00Z")).length, 40);
+  });
+});
+
+test("a run sends the next minute's reminders as it begins, as they stand by then", async () => {
+  const token = await signIn();
+  const sentAt = [];
+  await withPush((url) => (sentAt.push([url, Date.now()]), ok()), async () => {
+    await remindAt(token, device("kept"), [697]);
+    await remindAt(token, device("dropped"), [697]);
+    const next = Date.parse("2026-11-24T11:37:00Z");
+    const onWait = () => {
+      assert.deepEqual(sentAt, []);
+      env.DB.sql.prepare("DELETE FROM reminders WHERE endpoint = ?").run(device("dropped"));
+    };
+    assert.equal(await runFrom(Date.parse("2026-11-24T11:36:08Z"), { onWait }), next);
+    assert.deepEqual(sentAt, [[device("kept"), next]]);
+    await runFrom(next + 8000);
+    assert.equal(sentAt.length, 1);
+  });
+});
+
+test("a run that starts late sends what is already due before it waits", async () => {
+  const token = await signIn();
+  await withPush(ok, async (tick) => {
+    await remindAt(token, device("now"), [697]);
+    await remindAt(token, device("next"), [698]);
+    await tick("2026-11-24T11:36:00Z");
+    const sent = [];
+    const push = globalThis.fetch;
+    globalThis.fetch = async (url, init) => (sent.push(url), push(url, init));
+    await runFrom(Date.parse("2026-11-24T11:37:05Z"), {
+      scheduledTime: Date.parse("2026-11-24T11:36:00Z"),
+      onWait: () => assert.deepEqual(sent, [device("now")]),
+    });
+    assert.deepEqual(sent, [device("now"), device("next")]);
+  });
+});
+
+test("a timer that ends early still sends the minute it waited for, once", async () => {
+  const token = await signIn();
+  const sent = [];
+  await withPush((url) => (sent.push(url), ok()), async () => {
+    await remindAt(token, device("a"), [697]);
+    await runFrom(Date.parse("2026-11-24T11:36:08Z"), { early: 5 });
+    assert.deepEqual(sent, [device("a")]);
+    await runFrom(Date.parse("2026-11-24T11:37:08Z"));
+    assert.equal(sent.length, 1);
+  });
+});
+
+test("what is sent before and after the wait shares one cap, and what does not fit goes out in the next run", async () => {
+  await signIn();
+  const sent = [];
+  const add = env.DB.sql.prepare("INSERT INTO reminders (endpoint, minute, days, user_id, updated_at) SELECT ?, ?, 127, id, 0 FROM users LIMIT 1");
+  await withPush((url) => (sent.push(url), ok()), async () => {
+    await runFrom(Date.parse("2026-11-24T11:35:08Z"));
+    for (let n = 0; n < 30; n++) add.run(device(`now-${n}`), 697);
+    for (let n = 0; n < 10; n++) add.run(device(`next-${n}`), 698);
+    await runFrom(Date.parse("2026-11-24T11:37:05Z"));
+    assert.equal(sent.length, 35);
+    await runFrom(Date.parse("2026-11-24T11:38:05Z"));
+    assert.equal(sent.length, 40);
+    assert.equal(new Set(sent).size, 40);
+
+    sent.length = 0;
+    for (let n = 30; n < 40; n++) add.run(device(`now-${n}`), 697);
+    await runFrom(Date.parse("2026-11-25T11:37:05Z"), { onWait: () => assert.fail("no room left, so no wait") });
+    assert.equal(sent.length, 40);
+    await runFrom(Date.parse("2026-11-25T11:38:05Z"));
+    assert.equal(sent.length, 50);
+    assert.equal(new Set(sent).size, 50);
   });
 });
 
@@ -744,6 +833,7 @@ test("reminders with a time zone follow its clock and weekdays through daylight 
     assert.deepEqual(await tick("2027-01-11T13:00:00Z"), [device("ny")]);
     assert.deepEqual(await tick("2027-01-12T13:00:00Z"), []);
     // In summer New York is an hour closer to UTC; the reminder stays at 08:00 there.
+    env.DB.sql.prepare("UPDATE reminders SET updated_at = ?").run(Date.parse("2027-07-12T00:00:00Z"));
     assert.deepEqual(await tick("2027-07-12T12:00:00Z"), [device("ny")]);
     assert.deepEqual(await tick("2027-07-12T13:00:00Z"), []);
   });
