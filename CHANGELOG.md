@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org): a major version for changes that older devices or exported files can't follow, a minor one for new features, a patch for fixes.
 
+## 1.2.0 — 2026-12-17
+
+New: tasks fold into one line each and open to edit, with their steps still there to check off. Habits open from anywhere on their row, and are moved from a Reorder button. Forms for habits, tasks, goals and breaks put each label above its field and line the fields up.
+
+Fixed: a habit's More options no longer stretch the page past a phone's screen, nor do a task's steps on narrow ones. Opening a habit shows it from its top. Another group typed for a habit is added when its field is left, not only with Enter. On phones, the buttons that change a habit's number sit under it.
+
 ## 1.1.5 — 2026-12-17
 
 Fixed: edits made just before closing the app could stay on that device until it was opened there again. They now save 2 seconds after the last one instead of 30, and a save already sent can finish after the app closes. A device closed before hearing that its save arrived no longer sends it again over newer changes from another device. Text, and a new task or step, saves once its field is left, not while it is typed, and edits that change nothing are not sent.
